@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{ settings.app_name }} — Real-Time Customer Support & Resolution</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo">R</div>
+        <div>
+          <h1>{{ settings.app_name }}</h1>
+          <p class="subtitle">Autonomous Lifecycle Support • Confidence Escalation • Proactive Outreach • Multilingual</p>
+        </div>
+      </div>
+      <div class="topbar-controls">
+        <span id="sseStatusPill" class="pill success" title="Real-Time Server-Sent Events">● Live SSE</span>
+        <div class="threshold-slider-wrap" title="Adjust Resolution Confidence Threshold live">
+          <label for="thresholdSlider" class="muted">Escalation Threshold: <strong id="thresholdSliderVal">{{ settings.confidence_threshold }}</strong></label>
+          <input id="thresholdSlider" type="range" min="0.30" max="0.95" step="0.05" value="{{ settings.confidence_threshold }}" />
+        </div>
+        <button id="resetDemoBtn" class="btn secondary small">Reset Demo</button>
+      </div>
+      <nav class="nav-tabs" role="tablist">
+        <button class="tab-btn active" data-tab="chat">Customer Chat</button>
+        <button class="tab-btn" data-tab="handoff">
+          Live Agent Handoff <span id="handoffBadge" class="badge hidden">0</span>
+        </button>
+        <button class="tab-btn" data-tab="proactive">
+          Proactive Outreach <span id="proactiveBadge" class="badge hidden">0</span>
+        </button>
+        <button class="tab-btn" data-tab="analytics">Analytics &amp; Model Lab</button>
+      </nav>
+    </header>
+
+    <!-- TAB 1: CUSTOMER CHAT -->
+    <main id="tab-chat" class="tab-panel active">
+      <div class="chat-layout">
+        <aside class="sidebar card">
+          <div class="card-header">
+            <h2>Customer Context</h2>
+            <span id="industryPill" class="pill">E-Commerce</span>
+          </div>
+          <label class="field-label" for="customerSelect">Active Customer Profile</label>
+          <select id="customerSelect" class="select-input"></select>
+
+          <div id="customerProfileBox" class="profile-box"></div>
+
+          <div class="section-divider"></div>
+          <h3>Active Records &amp; Purchase History</h3>
+          <div id="customerRecordsBox" class="records-list"></div>
+
+          <div class="section-divider"></div>
+          <h3>Previous Interactions</h3>
+          <ul id="prevInteractionsList" class="history-list"></ul>
+        </aside>
+
+        <section class="chat-main card">
+          <div class="chat-header">
+            <div>
+              <h2 id="chatTitle">New Support Session</h2>
+              <div class="meta-row">
+                <span id="langPill" class="pill subtle">Lang: Auto</span>
+                <span id="intentPill" class="pill subtle">Intent: —</span>
+                <span id="tonePill" class="pill subtle">Tone: —</span>
+                <span id="statusPill" class="pill subtle">Status: ready</span>
+              </div>
+            </div>
+            <div class="confidence-widget">
+              <div class="conf-label">
+                Resolution Confidence: <strong id="confValue">—</strong>
+                <span class="threshold-note">(Threshold: <span id="confThresholdText">{{ settings.confidence_threshold }}</span>)</span>
+              </div>
+              <div class="conf-bar-track">
+                <div id="confBarFill" class="conf-bar-fill" style="width: 0%;"></div>
+                <div id="confThresholdMarker" class="conf-threshold-marker" style="left: {{ (settings.confidence_threshold * 100)|int }}%;"></div>
+              </div>
+            </div>
+          </div>
+
+          <div id="proactiveBanner" class="proactive-banner hidden"></div>
+
+          <div class="quick-prompts">
+            <span class="qp-label">Test Scenarios:</span>
+            <button class="chip" data-customer="CUST-101" data-msg="wer my pakage order 1002 not came yet pls hlp">Broken Grammar Delay</button>
+            <button class="chip" data-customer="CUST-101" data-msg="box came brokn item smashed i want my mony back wtf!!">Angry Damaged Refund (₹)</button>
+            <button class="chip" data-customer="CUST-102" data-msg="मेरा यूपीआई पेमेंट फेल हो गया है, कृपया मदद करें">Hindi UPI Payment Failed</button>
+            <button class="chip" data-customer="CUST-103" data-msg="আমার অর্ডার এখনো আসেনি, প্যাকেজ কোথায়?">Bengali Order Delay</button>
+            <button class="chip" data-customer="CUST-201" data-msg="netwrk down no signl since mornin cant make calls">BharatTel 5G No Signal</button>
+            <button class="chip" data-customer="CUST-301" data-msg="2 times money cut from bank accnt same shop upi double debit">Duplicate UPI Debit (₹)</button>
+            <button class="chip" data-customer="CUST-301" data-msg="my card 4532-8910-2234-4821 lost block it pan ABCDE1234F otp 982145">PII Guardrail Test</button>
+            <button class="chip danger" data-customer="CUST-301" data-msg="Someone made an unauthorized IMPS transfer of ₹2,50,000 from my account, I am calling my lawyer!">IMPS Fraud ₹2.5L Escalation</button>
+          </div>
+
+          <div id="chatMessages" class="chat-messages">
+            <div class="empty-state">
+              Select a customer or click a test scenario above, or type in any supported language (EN, HI, BN, ES, FR, DE, PT).
+            </div>
+          </div>
+
+          <!-- Inline Post-Interaction CSAT Survey -->
+          <div id="surveyCard" class="survey-card hidden">
+            <div class="survey-header">
+              <strong>Post-Interaction Satisfaction Survey</strong>
+              <span class="muted">Feeds directly into model improvement</span>
+            </div>
+            <div class="survey-controls">
+              <div class="star-row" id="starRating">
+                <button class="star-btn" data-score="1">1 ★</button>
+                <button class="star-btn" data-score="2">2 ★</button>
+                <button class="star-btn" data-score="3">3 ★</button>
+                <button class="star-btn" data-score="4">4 ★</button>
+                <button class="star-btn active" data-score="5">5 ★</button>
+              </div>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="resolvedConfirm" checked /> Issue resolved
+              </label>
+              <input id="surveyComment" class="text-input" placeholder="Optional feedback comment..." />
+              <button id="submitSurveyBtn" class="btn primary">Submit Survey</button>
+            </div>
+          </div>
+
+          <form id="chatForm" class="chat-input-bar">
+            <input id="chatInput" class="text-input" placeholder="Describe your issue (typos, angry tone, or any language welcome)..." autocomplete="off" />
+            <button type="button" id="newConvBtn" class="btn secondary">New Chat</button>
+            <button type="submit" class="btn primary">Send</button>
+          </form>
+        </section>
+
+        <aside class="telemetry-panel card">
+          <div class="card-header">
+            <h2>Live AI Telemetry</h2>
+            <span id="piiBadge" class="pill subtle">PII Guard: Clean</span>
+          </div>
+          <div class="metric-block">
+            <span class="metric-label">Sentiment Trajectory</span>
+            <div id="sentimentValue" class="metric-value">Neutral (0.00)</div>
+            <div id="sentimentTrend" class="muted">No messages yet</div>
+            <div id="sentimentSparkline" class="sparkline-box"></div>
+          </div>
+          <div class="metric-block">
+            <span class="metric-label">Anger / Urgency</span>
+            <div id="angerValue" class="metric-value">0.00 / 0.00</div>
+          </div>
+          <div class="metric-block">
+            <span class="metric-label">Normalized Input</span>
+            <div id="normalizedPreview" class="code-box">—</div>
+          </div>
+          <div class="metric-block">
+            <span class="metric-label">RAG Policy Match</span>
+            <div id="ragPreview" class="code-box">—</div>
+          </div>
+          <div class="metric-block">
+            <span class="metric-label">Confidence Factors</span>
+            <div id="confBreakdownBox" class="bars-box">
+              <div class="muted">Send a message to view factor breakdown.</div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </main>
+
+    <!-- TAB 2: LIVE AGENT HANDOFF WORKBENCH -->
+    <main id="tab-handoff" class="tab-panel">
+      <div class="handoff-layout">
+        <aside class="card handoff-queue">
+          <div class="card-header">
+            <h2>Escalation Queue</h2>
+            <button id="refreshHandoffsBtn" class="btn secondary small">Refresh</button>
+          </div>
+          <div id="handoffList" class="queue-list"></div>
+        </aside>
+        <section class="card handoff-detail">
+          <div id="handoffDetailEmpty" class="empty-state">
+            Select an escalated conversation from the queue to inspect its full handoff packet.
+          </div>
+          <div id="handoffDetailContent" class="hidden">
+            <div class="card-header">
+              <div>
+                <h2 id="hoHeaderTitle">Handoff Packet</h2>
+                <p id="hoHeaderMeta" class="muted"></p>
+              </div>
+              <div class="ho-actions-top">
+                <input id="agentNameInput" class="text-input small-input" value="Rohan Kulkarni (Senior Agent)" />
+                <button id="claimHandoffBtn" class="btn secondary">Claim Ticket</button>
+              </div>
+            </div>
+
+            <div class="ho-grid">
+              <div class="subcard">
+                <h3>Customer Profile &amp; History (Zero Repeat)</h3>
+                <div id="hoCustomerProfile"></div>
+              </div>
+              <div class="subcard">
+                <h3>Issue Classification &amp; Confidence</h3>
+                <div id="hoClassification"></div>
+              </div>
+            </div>
+
+            <div class="subcard suggested-box">
+              <h3>AI-Suggested Resolution &amp; SOP</h3>
+              <p id="hoSuggestedResolution"></p>
+            </div>
+
+            <div class="subcard">
+              <h3>Complete Conversation Transcript</h3>
+              <div id="hoTranscript" class="transcript-box"></div>
+            </div>
+
+            <div class="agent-reply-box">
+              <label class="field-label" for="agentReplyInput">Human Agent Response (Pre-drafted)</label>
+              <textarea id="agentReplyInput" rows="3" class="text-input"></textarea>
+              <div class="reply-actions">
+                <button id="sendAgentReplyBtn" class="btn secondary">Send Reply</button>
+                <button id="resolveAgentTicketBtn" class="btn primary">Send Reply &amp; Resolve Ticket</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- TAB 3: PROACTIVE OUTREACH -->
+    <main id="tab-proactive" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Proactive Customer Outreach Monitor</h2>
+            <p class="muted">Detects delayed deliveries, failed payments, and telecom tower degradations before customers complain.</p>
+          </div>
+          <button id="scanProactiveBtn" class="btn primary">Scan Operational Telemetry</button>
+        </div>
+        <div id="proactiveAlertsList" class="alerts-grid"></div>
+      </div>
+    </main>
+
+    <!-- TAB 4: ANALYTICS & MODEL IMPROVEMENT LAB -->
+    <main id="tab-analytics" class="tab-panel">
+      <div class="analytics-grid">
+        <div class="kpi-row" id="kpiRow"></div>
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <h2>Fine-Tuned Intent Model &amp; Feedback Loop</h2>
+              <button id="retrainModelBtn" class="btn primary">Retrain Model with Feedback</button>
+            </div>
+            <div id="modelStatsBox" class="bars-box"></div>
+            <div id="retrainNotice" class="muted" style="margin-top: 8px;"></div>
+          </div>
+          <div class="card">
+            <h2>Resolution, Language &amp; Industry Mix</h2>
+            <div id="distributionBox" class="bars-box"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Collected Survey Feedback Training Queue</h2>
+          <div id="feedbackTableBox" class="feedback-list"></div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

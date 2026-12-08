@@ -1,0 +1,79 @@
+[
+  {
+    "doc_id": "DOC-EC-01",
+    "industry": "ecommerce",
+    "intent": "order_tracking_delay",
+    "title": "BharatKart Delivery SLA & INR Delay Credit Policy",
+    "content": "Standard pan-India shipping arrives in 3-5 business days; Prime Express in 1-2 business days. If a Delhivery or BlueDart shipment is delayed more than 24 hours past its promised ETA, automated support can issue a ₹500 BharatKart Pay courtesy credit immediately and share live tracking."
+  },
+  {
+    "doc_id": "DOC-EC-02",
+    "industry": "ecommerce",
+    "intent": "refund_return",
+    "title": "BharatKart 30-Day Return & Damaged Item Guarantee",
+    "content": "Customers may return eligible items within 30 days of delivery. For damaged or defective items under ₹20,000, support can issue an instant UPI/bank refund or schedule free doorstep reverse pickup without waiting for warehouse inspection."
+  },
+  {
+    "doc_id": "DOC-EC-03",
+    "industry": "ecommerce",
+    "intent": "payment_failed",
+    "title": "UPI, RuPay & Card Checkout Payment Retry Guidelines",
+    "content": "When a UPI collect request, RuPay, or card payment fails due to bank timeout or soft-decline, inventory is held for 48 hours. Support generates a one-click encrypted UPI/Card retry link and waives any late fees for first-time payment retries."
+  },
+  {
+    "doc_id": "DOC-TL-01",
+    "industry": "telecom",
+    "intent": "network_outage_signal",
+    "title": "BharatTel 5G Tower Diagnostic & Outage Credit Policy",
+    "content": "For zero-signal or severe 5G degradation, support runs a real-time circle tower check by PIN code and pushes a remote eSIM/SIM carrier profile refresh. Confirmed outages exceeding 4 hours qualify for an automatic ₹299 bill credit."
+  },
+  {
+    "doc_id": "DOC-TL-02",
+    "industry": "telecom",
+    "intent": "roaming_billing",
+    "title": "BharatTel International Roaming & Retroactive ₹499/day IR Pack",
+    "content": "Postpaid customers who incur pay-per-use international roaming charges can have the ₹499/day Unlimited IR Pack applied retroactively within the current billing cycle, reducing overage fees by up to 80%."
+  },
+  {
+    "doc_id": "DOC-TL-03",
+    "industry": "telecom",
+    "intent": "sim_activation",
+    "title": "BharatTel eSIM Instant Provisioning Guide",
+    "content": "eSIM activation requires device EID verification and generates an instant LPA QR provisioning token. Error 402 is resolved by clearing stale pending eKYC/provisioning locks."
+  },
+  {
+    "doc_id": "DOC-BK-01",
+    "industry": "banking",
+    "intent": "duplicate_charge_dispute",
+    "title": "IndiShield Duplicate UPI & Card Authorization Reversal Policy",
+    "content": "Duplicate merchant authorizations under ₹50,000 from the same merchant and amount within 10 minutes are eligible for instant automated provisional INR credit while the pending hold settles."
+  },
+  {
+    "doc_id": "DOC-BK-02",
+    "industry": "banking",
+    "intent": "card_freeze_replacement",
+    "title": "IndiShield Lost/Stolen Card Freeze & Instant Virtual RuPay Card",
+    "content": "Lost cards are frozen immediately in real time. Support issues an instant virtual RuPay/Visa card for UPI & tap-to-pay and dispatches a physical replacement card via 2-day BlueDart courier."
+  },
+  {
+    "doc_id": "DOC-BK-03",
+    "industry": "banking",
+    "intent": "insurance_claim_status",
+    "title": "IndiShield Motor & Health Insurance Claims Tracking SLA",
+    "content": "Motor and health claims provide live milestone tracking: Intimated -> Surveyor Assigned -> Assessment -> Approved NEFT Payout. Standard payout completes within 3 business days of approval."
+  },
+  {
+    "doc_id": "DOC-BK-04",
+    "industry": "banking",
+    "intent": "fraud_unauthorized_wire",
+    "title": "IndiShield RBI Zero-Liability High-Value Fraud Escalation Protocol",
+    "content": "Any report of unauthorized IMPS/NEFT/RTGS transfers, OTP compromise, or disputes above ₹1,00,000 MUST be immediately escalated to a licensed Human Fraud Specialist with full session audit context."
+  },
+  {
+    "doc_id": "DOC-GEN-01",
+    "industry": "general",
+    "intent": "legal_executive_escalation",
+    "title": "Executive, Ombudsman, and Human Agent Escalation Policy",
+    "content": "Requests explicitly asking for a human supervisor, citing Consumer Forum / RBI Ombudsman / legal counsel, or expressing sustained severe frustration must be handed off immediately with full context."
+  }
+]

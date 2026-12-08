@@ -1,0 +1,114 @@
+{
+  "order_tracking_delay": {
+    "workflow_id": "WF-EC-TRACK-01",
+    "autonomous_eligible": true,
+    "risk_level": "low",
+    "steps": [
+      "Lookup latest order",
+      "Verify Delhivery/BlueDart delay",
+      "Apply ₹500 SLA delay credit",
+      "Share updated ETA"
+    ]
+  },
+  "refund_return": {
+    "workflow_id": "WF-EC-RET-02",
+    "autonomous_eligible": true,
+    "risk_level": "low",
+    "steps": [
+      "Verify delivery date",
+      "Check 30-day & ₹20,000 limit",
+      "Issue instant INR refund & reverse pickup label",
+      "Confirm UPI/bank payout"
+    ]
+  },
+  "payment_failed": {
+    "workflow_id": "WF-PAY-RETRY-03",
+    "autonomous_eligible": true,
+    "risk_level": "low",
+    "steps": [
+      "Inspect failed UPI/Card invoice",
+      "Generate secure retry payment link",
+      "Extend 48h grace period"
+    ]
+  },
+  "network_outage_signal": {
+    "workflow_id": "WF-TL-NET-01",
+    "autonomous_eligible": true,
+    "risk_level": "low",
+    "steps": [
+      "Check circle tower status by PIN",
+      "Send OTA SIM network refresh",
+      "Issue ₹299 outage credit"
+    ]
+  },
+  "roaming_billing": {
+    "workflow_id": "WF-TL-ROAM-02",
+    "autonomous_eligible": true,
+    "risk_level": "medium",
+    "steps": [
+      "Audit roaming charges",
+      "Apply ₹499/day IR Pack retroactively",
+      "Post INR bill adjustment credit"
+    ]
+  },
+  "sim_activation": {
+    "workflow_id": "WF-TL-ESIM-03",
+    "autonomous_eligible": true,
+    "risk_level": "low",
+    "steps": [
+      "Clear Error 402 eKYC lock",
+      "Generate eSIM LPA activation code",
+      "Push carrier settings"
+    ]
+  },
+  "duplicate_charge_dispute": {
+    "workflow_id": "WF-BK-DUP-01",
+    "autonomous_eligible": true,
+    "risk_level": "medium",
+    "steps": [
+      "Detect matching duplicate UPI/card debit",
+      "Issue provisional INR credit if <₹50,000",
+      "Flag NPCI/merchant settlement"
+    ]
+  },
+  "card_freeze_replacement": {
+    "workflow_id": "WF-BK-CARD-02",
+    "autonomous_eligible": true,
+    "risk_level": "medium",
+    "steps": [
+      "Freeze active card immediately",
+      "Provision virtual RuPay card",
+      "Dispatch physical card via BlueDart"
+    ]
+  },
+  "insurance_claim_status": {
+    "workflow_id": "WF-BK-CLM-03",
+    "autonomous_eligible": true,
+    "risk_level": "low",
+    "steps": [
+      "Fetch active claim record",
+      "Surface surveyor & NEFT payout ETA",
+      "Notify if additional KYC docs needed"
+    ]
+  },
+  "fraud_unauthorized_wire": {
+    "workflow_id": "WF-BK-FRAUD-99",
+    "autonomous_eligible": false,
+    "risk_level": "critical",
+    "steps": [
+      "Lock outbound IMPS/NEFT/UPI rails",
+      "Package full RBI fraud context",
+      "Escalate to Human Fraud Specialist"
+    ]
+  },
+  "legal_executive_escalation": {
+    "workflow_id": "WF-ESC-HUMAN-00",
+    "autonomous_eligible": false,
+    "risk_level": "high",
+    "steps": [
+      "Acknowledge with empathy",
+      "Package transcript + customer profile",
+      "Escalate to Senior Human Agent"
+    ]
+  }
+}

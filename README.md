@@ -1,0 +1,80 @@
+# ResolveAI — Real-Time Enterprise Customer Support & Resolution Chatbot
+
+An enterprise-grade, India-ready customer support platform built for **e-commerce (BharatKart Commerce)**, **telecom (BharatTel 5G)**, and **banking & insurance (IndiShield Bank & Insurance)** organizations using **Indian Rupees (`₹` / INR)**. It handles the complete customer service lifecycle from first contact to autonomous resolution, proactive outreach, confidence-gated escalation, zero-repeat live agent handoff, PII masking, multilingual support, sentiment tracking, and closed-loop model improvement.
+
+## System Architecture
+
+```mermaid
+flowchart LR
+    U[Customer Message] --> P[PII Guardrail<br/>Aadhaar / PAN / Card / OTP]
+    P --> L[Auto Language Detection<br/>EN · HI · BN · ES · FR · DE · PT]
+    L --> N[Noisy Text & Hinglish/Banglish Normalizer]
+    N --> I[Fine-Tuned Intent Classifier + RAG Policy Match]
+    U --> S[Real-Time Sentiment & Trajectory Tracker]
+    I --> C{Resolution Confidence >= Threshold?}
+    S --> C
+    C -- Yes --> W[Autonomous INR Workflow Engine]
+    W --> R[Empathy-Tuned Multilingual Reply + CSAT Survey]
+    R --> F[Feedback Queue & Incremental Retraining]
+    C -- No --> H[Zero-Repeat Live Agent Handoff]
+    H --> SSE[Real-Time SSE Workbench]
+```
+
+## Key Capabilities
+
+1. **Historical Ticket, Product Doc & Workflow Training (`training/train_models.py`, `ml/intent_model.py`, `ml/rag_engine.py`)**
+   - Trains a typo-tolerant word + character n-gram intent classifier (`IntentClassifier`) and a PyTorch neural intent head on `data/historical_tickets.jsonl`.
+   - Exports a Supervised Fine-Tuning (SFT) JSONL dataset (`artifacts/sft_finetuning_dataset.jsonl`) ready for Gemini / OpenAI / HuggingFace LLM fine-tuning, and supports optional live fine-tuned Gemini inference via `GEMINI_API_KEY` + `FINE_TUNED_MODEL_ID`.
+   - Retrieves relevant product SLAs and SOPs via `KnowledgeRetriever` (TF-IDF cosine similarity + metadata boosting).
+
+2. **Poor-Grammar, Hinglish & Banglish Resilience (`ml/intent_model.py`)**
+   - Normalizes SMS shorthand, broken grammar, and misspellings (e.g., `"wer my pakage order 1002 not came yet pls hlp"`, `"netwrk down no signl since mornin"`) via `SLANG_TYPO_MAP`, fuzzy domain matching, and `char_wb` n-grams.
+
+3. **PII Masking Guardrails (`ml/pii_guard.py`)**
+   - Automatically redacts **Aadhaar**, **PAN**, **16-digit card numbers** (preserving last 4 digits), **OTPs**, and **CVV/MPIN** before storing transcripts or calling external LLMs, while preserving currency amounts such as `₹2,50,000`.
+
+4. **Empathy-Tuned Responses & Real-Time Sentiment Sparkline (`ml/sentiment.py`, `ml/llm_adapter.py`)**
+   - Tracks turn-by-turn sentiment score (`-1.0` to `+1.0`), anger score (`0.0` to `1.0`), urgency, and trajectory (`improving`, `stable`, `deteriorating`) rendered as a live SVG sparkline.
+   - Dynamically adapts response tone (`empathetic_deescalation`, `reassuring_urgent`, `professional_helpful`, `warm_appreciative`).
+
+5. **Customer Personalization & Autonomous INR Workflows (`services/workflow_engine.py`, `db/database.py`)**
+   - Grounds responses in customer tier, lifetime value (`₹`), purchase/account/policy/claim history, and previous interactions, and executes stateful actions in SQLite (`₹500.00` delay credits, instant UPI/bank refunds, encrypted UPI retry links, `₹299.00` outage credits, retroactive `₹499/day` IR Packs, RuPay card freeze/replacement, claim tracking).
+
+6. **Live Confidence Threshold Tuner & Zero-Repeat Handoff (`ml/confidence.py`, `services/handoff_service.py`)**
+   - Combines intent certainty, top-2 margin, RAG similarity, context grounding, workflow autonomy/risk, anger, and high-value (`₹50,000+` / Ombudsman / legal) triggers.
+   - Live top-bar slider (`POST /api/settings/threshold`) tunes escalation threshold in real time.
+   - Transfers the complete transcript, customer profile, issue classification, confidence breakdown, sentiment summary, and AI-suggested resolution + draft reply to the Live Agent Workbench.
+
+7. **True Real-Time Server-Sent Events (`services/event_bus.py`, `/api/stream`)**
+   - Pushes live human agent replies, new escalations, proactive alerts, and threshold updates across open browser tabs automatically.
+
+8. **Proactive Outreach Engine (`services/proactive_outreach.py`)**
+   - Scans operational telemetry for delayed deliveries, failed UPI/card payments, and telecom tower degradations, proactively reaching out in the customer's preferred language (including Hindi and Bengali) and handling short follow-ups like `"retry"`.
+
+9. **Multilingual Support (`ml/language.py`)**
+   - Automatic language detection and localized responses across **English (`en`)**, **Hindi (`hi`)**, **Bengali (`bn`)**, **Spanish (`es`)**, **French (`fr`)**, **German (`de`)**, and **Portuguese (`pt`)**.
+
+10. **Post-Interaction CSAT Surveys & Closed-Loop Retraining (`services/survey_feedback.py`)**
+    - Collects 1–5 star CSAT ratings and resolution confirmations, queues verified samples into `feedback_records`, and retrains the intent classifier on demand via `/api/model/retrain`.
+
+## Quick Start
+
+```powershell
+# 1. Train models & export SFT dataset
+python training/train_models.py
+
+# 2. Run test suite
+python -m unittest discover -s tests -v
+
+# 3. Start the web server (http://127.0.0.1:5050)
+python app.py
+```
+
+## Optional Fine-Tuned Gemini Integration
+
+```powershell
+$env:USE_EXTERNAL_LLM = "true"
+$env:GEMINI_API_KEY = "your-api-key"
+$env:FINE_TUNED_MODEL_ID = "gemini-2.5-flash"
+python app.py
+```
