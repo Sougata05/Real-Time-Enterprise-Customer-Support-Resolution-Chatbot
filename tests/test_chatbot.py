@@ -12,6 +12,8 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from fastapi.testclient import TestClient
+
 from app import create_app
 from ml.language import detect_language
 from ml.pii_guard import mask_pii
@@ -23,22 +25,28 @@ class EnterpriseSupportChatbotTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp_dir = Path(tempfile.mkdtemp(prefix="support_test_"))
         self.db_path = self.tmp_dir / "test_support.db"
-        self.app = create_app(db_path=str(self.db_path), confidence_threshold=0.65)
-        self.client = self.app.test_client()
+        self.model_path = self.tmp_dir / "intent_pipeline.joblib"
+        self.app = create_app(
+            db_path=str(self.db_path),
+            confidence_threshold=0.65,
+            model_path=str(self.model_path),
+        )
+        self.client = TestClient(self.app)
 
     def tearDown(self) -> None:
+        self.client.close()
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
     def test_poor_grammar_and_personalization_autonomous_resolution(self) -> None:
         res = self.client.post(
-            "/api/chat",
+            "/api/v1/chat",
             json={
                 "customer_id": "CUST-101",
                 "message": "wer my pakage order 1002 not came yet pls hlp",
             },
         )
         self.assertEqual(res.status_code, 200)
-        data = res.get_json()
+        data = res.json()
         self.assertEqual(data["intent"]["intent"], "order_tracking_delay")
         self.assertEqual(data["status"], "resolved_auto")
         self.assertFalse(data["confidence"]["should_escalate"])
@@ -53,12 +61,12 @@ class EnterpriseSupportChatbotTests(unittest.TestCase):
     def test_angry_customer_empathy_tuning_and_sentiment_trajectory(self) -> None:
         # Turn 1: angry message
         r1 = self.client.post(
-            "/api/chat",
+            "/api/v1/chat",
             json={
                 "customer_id": "CUST-101",
                 "message": "box came brokn item smashed i want my mony back wtf!!",
             },
-        ).get_json()
+        ).json()
         self.assertEqual(r1["intent"]["intent"], "refund_return")
         self.assertEqual(r1["sentiment"]["label"], "angry")
         self.assertEqual(r1["sentiment"]["recommended_tone"], "empathetic_deescalation")
@@ -66,25 +74,25 @@ class EnterpriseSupportChatbotTests(unittest.TestCase):
 
         # Turn 2: calm thank-you -> sentiment trajectory improves
         r2 = self.client.post(
-            "/api/chat",
+            "/api/v1/chat",
             json={
                 "customer_id": "CUST-101",
                 "conversation_id": r1["conversation_id"],
                 "message": "Thanks, that helps a lot!",
             },
-        ).get_json()
+        ).json()
         self.assertEqual(r2["sentiment_trajectory"]["trajectory"], "improving")
 
     def test_confidence_escalation_and_full_live_agent_handoff(self) -> None:
         res = self.client.post(
-            "/api/chat",
+            "/api/v1/chat",
             json={
                 "customer_id": "CUST-301",
                 "message": "Someone made an unauthorized IMPS transfer of ₹2,50,000 from my account, I am calling my lawyer!",
             },
         )
         self.assertEqual(res.status_code, 200)
-        data = res.get_json()
+        data = res.json()
         self.assertEqual(data["status"], "escalated")
         self.assertTrue(data["confidence"]["should_escalate"])
         self.assertLess(data["confidence"]["score"], 0.65)
@@ -92,7 +100,7 @@ class EnterpriseSupportChatbotTests(unittest.TestCase):
 
         handoff_id = data["handoff"]["handoff_id"]
         # Verify handoff queue contains complete context
-        q = self.client.get("/api/handoffs").get_json()["handoffs"]
+        q = self.client.get("/api/v1/handoffs").json()["items"]
         self.assertEqual(len(q), 1)
         ho = q[0]
         self.assertEqual(ho["handoff_id"], handoff_id)
@@ -103,14 +111,14 @@ class EnterpriseSupportChatbotTests(unittest.TestCase):
 
         # Agent claims, replies, and resolves ticket
         claim = self.client.post(
-            f"/api/handoffs/{handoff_id}/claim",
+            f"/api/v1/handoffs/{handoff_id}/claim",
             json={"agent_name": "Agent Mia"},
         )
         self.assertEqual(claim.status_code, 200)
-        self.assertEqual(claim.get_json()["handoff"]["status"], "claimed")
+        self.assertEqual(claim.json()["handoff"]["status"], "claimed")
 
         reply = self.client.post(
-            f"/api/handoffs/{handoff_id}/reply",
+            f"/api/v1/handoffs/{handoff_id}/reply",
             json={
                 "agent_name": "Agent Mia",
                 "reply_text": "We have locked outbound wires and initiated your fraud recovery claim.",
@@ -118,12 +126,12 @@ class EnterpriseSupportChatbotTests(unittest.TestCase):
             },
         )
         self.assertEqual(reply.status_code, 200)
-        self.assertEqual(reply.get_json()["handoff"]["status"], "resolved")
+        self.assertEqual(reply.json()["handoff"]["status"], "resolved")
 
     def test_proactive_outreach_detection(self) -> None:
-        res = self.client.post("/api/proactive/scan", json={})
+        res = self.client.post("/api/v1/proactive/scan", json={})
         self.assertEqual(res.status_code, 200)
-        alerts = res.get_json()["new_alerts"]
+        alerts = res.json()["new_alerts"]
         issue_types = {a["issue_type"] for a in alerts}
         self.assertIn("delayed_delivery", issue_types)
         self.assertIn("failed_payment", issue_types)
@@ -140,13 +148,13 @@ class EnterpriseSupportChatbotTests(unittest.TestCase):
 
         # Replying 'retry' to the proactive failed-payment conversation resolves autonomously
         follow_up = self.client.post(
-            "/api/chat",
+            "/api/v1/chat",
             json={
                 "customer_id": "CUST-102",
                 "conversation_id": hi_alerts[0]["conversation_id"],
                 "message": "retry",
             },
-        ).get_json()
+        ).json()
         self.assertEqual(follow_up["intent"]["intent"], "payment_failed")
         self.assertEqual(follow_up["status"], "resolved_auto")
         self.assertIn("upi-retry", follow_up["bot_message"]["text"])
@@ -162,23 +170,23 @@ class EnterpriseSupportChatbotTests(unittest.TestCase):
             lang, _ = detect_language(text)
             self.assertEqual(lang, expected_lang)
             resp = self.client.post(
-                "/api/chat",
+                "/api/v1/chat",
                 json={"customer_id": cust_id, "message": text},
-            ).get_json()
+            ).json()
             self.assertEqual(resp["language"], expected_lang)
 
     def test_survey_feedback_and_model_retraining_loop(self) -> None:
         chat = self.client.post(
-            "/api/chat",
+            "/api/v1/chat",
             json={
                 "customer_id": "CUST-201",
                 "message": "netwrk down no signl since mornin cant make calls",
             },
-        ).get_json()
+        ).json()
         conv_id = chat["conversation_id"]
 
         srv = self.client.post(
-            "/api/surveys",
+            "/api/v1/surveys",
             json={
                 "conversation_id": conv_id,
                 "csat_score": 5,
@@ -187,11 +195,11 @@ class EnterpriseSupportChatbotTests(unittest.TestCase):
             },
         )
         self.assertEqual(srv.status_code, 200)
-        self.assertIsNotNone(srv.get_json()["feedback_recorded"])
+        self.assertIsNotNone(srv.json()["feedback_recorded"])
 
-        retrain = self.client.post("/api/model/retrain", json={})
+        retrain = self.client.post("/api/v1/model/retrain", json={})
         self.assertEqual(retrain.status_code, 200)
-        rt_data = retrain.get_json()
+        rt_data = retrain.json()
         self.assertGreaterEqual(rt_data["newly_incorporated"], 1)
         self.assertGreaterEqual(rt_data["model_stats"]["feedback_samples_incorporated"], 1)
 
@@ -215,20 +223,20 @@ class EnterpriseSupportChatbotTests(unittest.TestCase):
         self.assertEqual(inr_res.redactions, [])
         self.assertIn("₹2,50,000", inr_res.masked_text)
 
-        # Verify persisted message in /api/chat stores redacted text
+        # Verify persisted message in /api/v1/chat stores redacted text
         resp = self.client.post(
-            "/api/chat",
+            "/api/v1/chat",
             json={"customer_id": "CUST-301", "message": raw},
-        ).get_json()
+        ).json()
         self.assertIn("CARD_NUMBER", resp["pii_redactions"])
         self.assertIn("PAN", resp["pii_redactions"])
         self.assertNotIn("ABCDE1234F", resp["user_message"]["text"])
 
     def test_threshold_tuning_event_bus_and_demo_reset(self) -> None:
         # Update confidence threshold dynamically
-        th = self.client.post("/api/settings/threshold", json={"confidence_threshold": 0.92})
+        th = self.client.post("/api/v1/settings/threshold", json={"confidence_threshold": 0.92})
         self.assertEqual(th.status_code, 200)
-        self.assertEqual(th.get_json()["confidence_threshold"], 0.92)
+        self.assertEqual(th.json()["confidence_threshold"], 0.92)
 
         # Verify event bus publishes events to subscribers
         bus = EventBus()
@@ -240,12 +248,12 @@ class EnterpriseSupportChatbotTests(unittest.TestCase):
         bus.unsubscribe(q)
 
         # Create a chat then reset demo data
-        self.client.post("/api/chat", json={"customer_id": "CUST-101", "message": "where is my order?"})
-        reset_res = self.client.post("/api/demo/reset", json={})
+        self.client.post("/api/v1/chat", json={"customer_id": "CUST-101", "message": "where is my order?"})
+        reset_res = self.client.post("/api/v1/demo/reset", json={})
         self.assertEqual(reset_res.status_code, 200)
-        analytics = self.client.get("/api/analytics").get_json()
+        analytics = self.client.get("/api/v1/analytics").json()
         self.assertEqual(analytics["summary"]["total_conversations"], 0)
-        self.assertGreaterEqual(len(reset_res.get_json()["customers"]), 5)
+        self.assertGreaterEqual(len(reset_res.json()["customers"]), 5)
 
 
 if __name__ == "__main__":
