@@ -6,11 +6,27 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except ImportError:
+    pass
+
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 ARTIFACTS_DIR = BASE_DIR / "artifacts"
 MODELS_DIR = ARTIFACTS_DIR / "models"
 DB_PATH = Path(os.getenv("SUPPORT_DB_PATH", str(ARTIFACTS_DIR / "support_chatbot.db")))
+
+
+def _parse_csv_env(name: str, default: list[str]) -> list[str]:
+    """Parse a comma-separated environment variable into stripped non-empty strings."""
+    raw = os.getenv(name)
+    if raw is None:
+        return list(default)
+    items = [item.strip() for item in raw.split(",") if item.strip()]
+    return items if items else list(default)
 
 
 @dataclass
@@ -20,7 +36,21 @@ class Settings:
     app_name: str = "ResolveAI Enterprise Support"
     host: str = os.getenv("HOST", "127.0.0.1")
     port: int = int(os.getenv("PORT", "5050"))
-    debug: bool = os.getenv("FLASK_DEBUG", "false").lower() == "true"
+    debug: bool = os.getenv("DEBUG", os.getenv("FLASK_DEBUG", "false")).lower() == "true"
+
+    cors_origins: list[str] = field(
+        default_factory=lambda: _parse_csv_env(
+            "CORS_ORIGINS",
+            [
+                "http://127.0.0.1:5050",
+                "http://localhost:5050",
+                "http://localhost:3000",
+            ],
+        )
+    )
+    max_request_bytes: int = int(os.getenv("MAX_REQUEST_BYTES", "1048576"))
+    serve_web_ui: bool = os.getenv("SERVE_WEB_UI", "true").lower() == "true"
+    log_level: str = os.getenv("LOG_LEVEL", "INFO").upper()
 
     # Resolution confidence threshold below which the bot escalates to a human agent.
     confidence_threshold: float = float(os.getenv("CONFIDENCE_THRESHOLD", "0.65"))
