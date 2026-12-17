@@ -42,10 +42,10 @@ flowchart LR
 
 6. **Live Confidence Threshold Tuner & Zero-Repeat Handoff (`ml/confidence.py`, `services/handoff_service.py`)**
    - Combines intent certainty, top-2 margin, RAG similarity, context grounding, workflow autonomy/risk, anger, and high-value (`₹50,000+` / Ombudsman / legal) triggers.
-   - Live top-bar slider (`POST /api/settings/threshold`) tunes escalation threshold in real time.
+   - Live top-bar slider (`POST /api/v1/settings/threshold`) tunes escalation threshold in real time.
    - Transfers the complete transcript, customer profile, issue classification, confidence breakdown, sentiment summary, and AI-suggested resolution + draft reply to the Live Agent Workbench.
 
-7. **True Real-Time Server-Sent Events (`services/event_bus.py`, `/api/stream`)**
+7. **True Real-Time Server-Sent Events (`services/event_bus.py`, `/api/v1/stream`)**
    - Pushes live human agent replies, new escalations, proactive alerts, and threshold updates across open browser tabs automatically.
 
 8. **Proactive Outreach Engine (`services/proactive_outreach.py`)**
@@ -55,7 +55,7 @@ flowchart LR
    - Automatic language detection and localized responses across **English (`en`)**, **Hindi (`hi`)**, **Bengali (`bn`)**, **Spanish (`es`)**, **French (`fr`)**, **German (`de`)**, and **Portuguese (`pt`)**.
 
 10. **Post-Interaction CSAT Surveys & Closed-Loop Retraining (`services/survey_feedback.py`)**
-    - Collects 1–5 star CSAT ratings and resolution confirmations, queues verified samples into `feedback_records`, and retrains the intent classifier on demand via `/api/model/retrain`.
+    - Collects 1–5 star CSAT ratings and resolution confirmations, queues verified samples into `feedback_records`, and retrains the intent classifier on demand via `/api/v1/model/retrain`.
 
 ## Quick Start
 
@@ -66,9 +66,18 @@ python training/train_models.py
 # 2. Run test suite
 python -m unittest discover -s tests -v
 
-# 3. Start the web server (http://127.0.0.1:5050)
+# 3. Start the FastAPI ASGI server (http://127.0.0.1:5050)
 python app.py
+# Or launch directly via Uvicorn:
+uvicorn app:application --host 127.0.0.1 --port 5050
 ```
+
+Once running, interactive OpenAPI documentation is available at:
+- Swagger UI: `http://127.0.0.1:5050/docs`
+- ReDoc: `http://127.0.0.1:5050/redoc`
+- OpenAPI 3.1 JSON: `http://127.0.0.1:5050/openapi.json`
+
+All versioned REST and SSE endpoints are mounted under `/api/v1/*` (e.g., `POST /api/v1/chat`, `GET /api/v1/customers`, `GET /api/v1/handoffs`, `GET /api/v1/stream`).
 
 ## Optional Fine-Tuned Gemini Integration
 
