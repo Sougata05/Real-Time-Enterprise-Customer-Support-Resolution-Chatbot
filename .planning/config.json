@@ -1,0 +1,11 @@
+{
+  "mode": "interactive",
+  "depth": "standard",
+  "model_profile": "balanced",
+  "workflow": {
+    "research": true,
+    "plan_check": true,
+    "verifier": true
+  },
+  "commit_docs": true
+}
