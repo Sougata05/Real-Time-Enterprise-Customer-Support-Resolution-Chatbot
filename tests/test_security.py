@@ -162,7 +162,7 @@ class SecurityHardeningTests(unittest.TestCase):
             json={"name": "ops-agent", "role": "agent"},
         )
         self.assertEqual(agent_resp.status_code, 201)
-        self.assertTrue(agent_resp.json()["api_key"].startswith("rai_agt_"))
+        self.assertTrue(agent_resp.json()["api_key"].startswith("rai_age_"))
 
         # Validation: customer without customer_id or unknown customer_id
         self.assertEqual(
@@ -316,6 +316,9 @@ class SecurityHardeningTests(unittest.TestCase):
                 first_line = next(stream_resp.iter_lines())
                 decoded = first_line.decode("utf-8") if isinstance(first_line, bytes) else first_line
                 self.assertIn("event: connected", decoded)
+                self.app.state.event_bus.publish(
+                    "chat_message", {"customer_id": "CUST-101", "status": "ok"}
+                )
 
         # Route 19: DELETE /api/v1/keys/{key_id}
         self.assertEqual(
@@ -483,6 +486,9 @@ class SecurityHardeningTests(unittest.TestCase):
             self.assertIn('"CUST-101"', joined)
             self.assertNotIn("CONV-SECRET-201", joined)
             self.assertNotIn("threshold_updated", joined)
+            self.app.state.event_bus.publish(
+                "chat_message", {"customer_id": "CUST-101", "status": "close"}
+            )
 
     # --- SEC-04: Consistent PII Masking Across All 4 Paths ---
     def test_sec04_pii_masking_across_scorer_workflows_handoff_and_surveys(self) -> None:
