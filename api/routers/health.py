@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends
 
 from api.dependencies import get_intent_classifier, get_orchestrator
+from api.rate_limit import rate_limit_ip
 from api.schemas.health import HealthResponse
 from config import SETTINGS
 from ml.intent_model import IntentClassifier
@@ -15,7 +16,11 @@ from services.chatbot_orchestrator import ChatbotOrchestrator
 router = APIRouter(tags=["System"])
 
 
-@router.get("/health", response_model=HealthResponse)
+@router.get(
+    "/health",
+    response_model=HealthResponse,
+    dependencies=[Depends(rate_limit_ip("default"))],
+)
 def health(
     orchestrator: ChatbotOrchestrator = Depends(get_orchestrator),
     intent_clf: IntentClassifier = Depends(get_intent_classifier),

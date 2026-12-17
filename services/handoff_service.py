@@ -8,6 +8,7 @@ from data.seed_data import RESOLUTION_WORKFLOWS
 from db.database import SupportDatabase
 from ml.confidence import ConfidenceAssessment
 from ml.language import LANGUAGE_NAMES, localize
+from ml.pii_guard import mask_pii
 from ml.sentiment import summarize_sentiment_trajectory
 
 
@@ -114,13 +115,19 @@ class HandoffService:
         conv = self.db.get_conversation(conv_id)
         lang = conv["detected_language"] if conv else "en"
 
+        reply_pii = mask_pii(reply_text)
+        safe_notes = mask_pii(resolution_notes).masked_text if resolution_notes else ""
+        msg_metadata: dict[str, Any] = {"agent_name": agent_name}
+        if reply_pii.redactions:
+            msg_metadata["pii_redactions"] = reply_pii.redactions
+
         self.db.add_message(
             conversation_id=conv_id,
             sender="human_agent",
-            text=reply_text,
+            text=reply_pii.masked_text,
             language=lang,
             tone_used="human_specialist",
-            metadata={"agent_name": agent_name},
+            metadata=msg_metadata,
         )
 
         if resolve_ticket:
@@ -155,6 +162,6 @@ class HandoffService:
             handoff_id,
             status=new_status,
             assigned_agent=agent_name,
-            resolution_notes=resolution_notes or handoff["resolution_notes"],
+            resolution_notes=safe_notes or handoff["resolution_notes"],
             transcript=transcript,
         )

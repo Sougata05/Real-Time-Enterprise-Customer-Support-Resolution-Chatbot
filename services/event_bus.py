@@ -39,13 +39,22 @@ class EventBus:
                 except queue.Empty:
                     pass
 
-    def stream(self, heartbeat_seconds: float = 15.0) -> Iterator[str]:
+    def stream(
+        self,
+        heartbeat_seconds: float = 15.0,
+        customer_id: str | None = None,
+    ) -> Iterator[str]:
         q = self.subscribe()
         try:
             yield "event: connected\ndata: {\"status\": \"live\"}\n\n"
             while True:
                 try:
                     event_type, payload = q.get(timeout=heartbeat_seconds)
+                    if customer_id is not None and (
+                        not isinstance(payload, dict)
+                        or payload.get("customer_id") != customer_id
+                    ):
+                        continue
                     yield f"event: {event_type}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
                 except queue.Empty:
                     yield ": keepalive\n\n"

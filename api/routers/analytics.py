@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Security
 
 from api.dependencies import get_db, get_intent_classifier, get_orchestrator
+from api.rate_limit import rate_limit
 from api.schemas.analytics import AnalyticsResponse, KBDocSchema
 from api.schemas.common import PaginatedResponse, PaginationParams
+from api.security import Principal, require_scope
 from data.seed_data import RESOLUTION_WORKFLOWS
 from db.database import SupportDatabase
 from ml.intent_model import IntentClassifier
@@ -19,6 +21,8 @@ router = APIRouter(tags=["Analytics & Knowledge Base"])
 
 @router.get("/analytics", response_model=AnalyticsResponse)
 def analytics(
+    _principal: Principal = Security(require_scope("analytics:read")),
+    _rate_limit: None = Depends(rate_limit("default")),
     db: SupportDatabase = Depends(get_db),
     intent_clf: IntentClassifier = Depends(get_intent_classifier),
     orchestrator: ChatbotOrchestrator = Depends(get_orchestrator),
@@ -36,6 +40,8 @@ def analytics(
 def list_kb_docs(
     industry: str | None = Query(default=None, description="Optional industry vertical filter"),
     pagination: PaginationParams = Depends(),
+    _principal: Principal = Security(require_scope("kb:read")),
+    _rate_limit: None = Depends(rate_limit("default")),
     orchestrator: ChatbotOrchestrator = Depends(get_orchestrator),
 ) -> dict[str, Any]:
     """Return a paginated list of product policy documents with linked workflows."""

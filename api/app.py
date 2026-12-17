@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from api.errors import register_exception_handlers
 from api.middleware import PayloadLimitMiddleware, RequestContextMiddleware
+from api.rate_limit import InMemoryRateLimiter
 from api.routers import v1_router
 from api.routers.ui import create_ui_router
 from config import BASE_DIR, SETTINGS
@@ -84,7 +85,19 @@ def create_app(
         if enable_demo_endpoints is None
         else enable_demo_endpoints
     )
+    limits = {
+        "default": SETTINGS.rate_limit_default_requests,
+        "chat": SETTINGS.rate_limit_chat_requests,
+        "retrain": SETTINGS.rate_limit_retrain_requests,
+    }
+    if rate_limit_overrides:
+        limits.update(rate_limit_overrides)
     app.state.rate_limit_overrides = dict(rate_limit_overrides or {})
+    app.state.rate_limiter = InMemoryRateLimiter(
+        enabled=SETTINGS.rate_limit_enabled,
+        window_seconds=SETTINGS.rate_limit_window_seconds,
+        limits=limits,
+    )
 
     # Middleware onion order: last registered executes outermost on incoming requests.
     app.add_middleware(PayloadLimitMiddleware, max_bytes=SETTINGS.max_request_bytes)

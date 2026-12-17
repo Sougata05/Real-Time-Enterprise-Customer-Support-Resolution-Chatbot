@@ -45,6 +45,12 @@ class ChatbotOrchestrator:
             raise ValueError(f"Customer {customer_id} not found")
 
         conv = self.db.get_conversation(conversation_id) if conversation_id else None
+        if conversation_id and conv is None:
+            raise ValueError(f"Conversation {conversation_id} not found")
+        if conv is not None and conv["customer_id"] != customer_id:
+            raise PermissionError(
+                f"Conversation {conversation_id} does not belong to customer {customer_id}"
+            )
         detected_lang, lang_conf = detect_language(
             message_text,
             fallback=conv["detected_language"] if conv else customer.get("preferred_language", "en"),
@@ -161,7 +167,7 @@ class ChatbotOrchestrator:
 
         # Score resolution confidence
         assessment = self.scorer.score(
-            user_text=message_text,
+            user_text=safe_text,
             intent_result=intent_result,
             rag_docs=rag_docs,
             sentiment=sentiment,
@@ -217,7 +223,7 @@ class ChatbotOrchestrator:
                 intent=intent_result["intent"],
                 customer=customer,
                 language=detected_lang,
-                user_text=message_text,
+                user_text=safe_text,
             )
             reply_text = self.adapter.polish_response(
                 customer=customer,

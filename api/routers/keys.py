@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Security
 
 from api.dependencies import get_db
 from api.errors import DomainValidationError, EntityNotFoundError
+from api.rate_limit import rate_limit
 from api.schemas.common import PaginatedResponse, PaginationParams
 from api.schemas.keys import (
     APIKeyCreateRequest,
@@ -25,7 +26,8 @@ router = APIRouter(prefix="/keys", tags=["API Keys"])
 @router.post("", status_code=201, response_model=APIKeyCreateResponse)
 def create_api_key(
     payload: APIKeyCreateRequest,
-    _: Principal = Security(require_scope("keys:write")),
+    _principal: Principal = Security(require_scope("keys:write")),
+    _rate_limit: None = Depends(rate_limit("default")),
     db: SupportDatabase = Depends(get_db),
 ) -> dict[str, Any]:
     """Mint a new hashed API key and return its plaintext token once."""
@@ -50,7 +52,8 @@ def create_api_key(
 @router.get("", response_model=PaginatedResponse[APIKeySummarySchema])
 def list_api_keys(
     pagination: PaginationParams = Depends(),
-    _: Principal = Security(require_scope("keys:read")),
+    _principal: Principal = Security(require_scope("keys:read")),
+    _rate_limit: None = Depends(rate_limit("default")),
     db: SupportDatabase = Depends(get_db),
 ) -> dict[str, Any]:
     """Return paginated API key metadata without exposing key hashes."""
@@ -68,6 +71,7 @@ def list_api_keys(
 def revoke_api_key(
     key_id: str,
     principal: Principal = Security(require_scope("keys:write")),
+    _rate_limit: None = Depends(rate_limit("default")),
     db: SupportDatabase = Depends(get_db),
 ) -> dict[str, Any]:
     """Soft-revoke an API key by ID while preventing admin self-lockout."""

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, Query
+from fastapi import APIRouter, Body, Depends, Query, Security
 
 from api.dependencies import get_db, get_event_bus, get_handoff_service
 from api.errors import EntityNotFoundError
+from api.rate_limit import rate_limit
 from api.schemas.common import PaginatedResponse, PaginationParams
 from api.schemas.handoffs import (
     HandoffClaimRequest,
@@ -15,6 +16,7 @@ from api.schemas.handoffs import (
     HandoffResponse,
     HandoffSchema,
 )
+from api.security import Principal, require_scope
 from db.database import SupportDatabase
 from services.event_bus import EventBus
 from services.handoff_service import HandoffService
@@ -26,6 +28,8 @@ router = APIRouter(prefix="/handoffs", tags=["Handoffs"])
 def list_handoffs(
     status: str | None = Query(default=None, description="Optional handoff status filter"),
     pagination: PaginationParams = Depends(),
+    _principal: Principal = Security(require_scope("handoffs:read")),
+    _rate_limit: None = Depends(rate_limit("default")),
     db: SupportDatabase = Depends(get_db),
 ) -> dict[str, Any]:
     """Return a paginated list of live-agent handoff tickets."""
@@ -43,6 +47,8 @@ def list_handoffs(
 def claim_handoff(
     handoff_id: str,
     payload: HandoffClaimRequest = Body(default_factory=HandoffClaimRequest),
+    _principal: Principal = Security(require_scope("handoffs:write")),
+    _rate_limit: None = Depends(rate_limit("default")),
     handoff_service: HandoffService = Depends(get_handoff_service),
     event_bus: EventBus = Depends(get_event_bus),
 ) -> dict[str, Any]:
@@ -55,6 +61,7 @@ def claim_handoff(
         {
             "handoff_id": handoff_id,
             "conversation_id": updated["conversation_id"],
+            "customer_id": updated["customer_id"],
             "status": updated["status"],
         },
     )
@@ -65,6 +72,8 @@ def claim_handoff(
 def reply_handoff(
     handoff_id: str,
     payload: HandoffReplyRequest,
+    _principal: Principal = Security(require_scope("handoffs:write")),
+    _rate_limit: None = Depends(rate_limit("default")),
     handoff_service: HandoffService = Depends(get_handoff_service),
     event_bus: EventBus = Depends(get_event_bus),
 ) -> dict[str, Any]:
@@ -92,6 +101,7 @@ def reply_handoff(
         {
             "handoff_id": handoff_id,
             "conversation_id": updated["conversation_id"],
+            "customer_id": updated["customer_id"],
             "status": updated["status"],
         },
     )
