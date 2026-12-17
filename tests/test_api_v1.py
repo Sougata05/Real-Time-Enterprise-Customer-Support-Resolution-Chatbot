@@ -32,8 +32,15 @@ class FastAPIV1ContractTests(unittest.TestCase):
             db_path=str(self.db_path),
             confidence_threshold=0.65,
             model_path=str(self.model_path),
+            enable_demo_endpoints=True,
         )
+        self.admin_key = self.app.state.db.create_api_key(
+            name="test-contract-admin",
+            role="admin",
+            pepper=SETTINGS.api_key_pepper,
+        )["api_key"]
         self.client = TestClient(self.app)
+        self.client.headers.update({"X-API-Key": self.admin_key})
 
     def tearDown(self) -> None:
         self.client.close()
@@ -65,6 +72,8 @@ class FastAPIV1ContractTests(unittest.TestCase):
             "/api/v1/settings/threshold",
             "/api/v1/demo/reset",
             "/api/v1/stream",
+            "/api/v1/keys",
+            "/api/v1/keys/{key_id}",
         ]
         for path in expected_paths:
             self.assertIn(path, paths)
@@ -73,6 +82,10 @@ class FastAPIV1ContractTests(unittest.TestCase):
         self.assertIn("ChatResponse", schemas)
         self.assertIn("ErrorEnvelope", schemas)
         self.assertTrue(any(name.startswith("PaginatedResponse") for name in schemas))
+
+        security_schemes = spec["components"]["securitySchemes"]
+        self.assertIn("ApiKeyAuth", security_schemes)
+        self.assertIn("BearerAuth", security_schemes)
 
         docs_resp = self.client.get("/docs")
         self.assertEqual(docs_resp.status_code, 200)

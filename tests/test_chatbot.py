@@ -15,6 +15,7 @@ if str(ROOT_DIR) not in sys.path:
 from fastapi.testclient import TestClient
 
 from app import create_app
+from config import SETTINGS
 from ml.language import detect_language
 from ml.pii_guard import mask_pii
 from ml.sentiment import analyze_sentiment
@@ -30,8 +31,15 @@ class EnterpriseSupportChatbotTests(unittest.TestCase):
             db_path=str(self.db_path),
             confidence_threshold=0.65,
             model_path=str(self.model_path),
+            enable_demo_endpoints=True,
         )
+        self.admin_key = self.app.state.db.create_api_key(
+            name="test-chatbot-admin",
+            role="admin",
+            pepper=SETTINGS.api_key_pepper,
+        )["api_key"]
         self.client = TestClient(self.app)
+        self.client.headers.update({"X-API-Key": self.admin_key})
 
     def tearDown(self) -> None:
         self.client.close()

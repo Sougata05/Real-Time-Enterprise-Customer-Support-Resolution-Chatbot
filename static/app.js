@@ -23,7 +23,9 @@ function escapeHtml(str) {
   return String(str ?? "")
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
 }
 
 function getInitials(name) {
@@ -179,7 +181,7 @@ async function refreshActiveCustomerContext() {
     banner.classList.remove("hidden");
     banner.innerHTML = `
       <div><strong>Proactive Alert (${escapeHtml(latest.issue_type)}):</strong> ${escapeHtml(latest.outreach_message)}</div>
-      <button type="button" class="btn small accent" onclick="openConversation('${escapeHtml(latest.conversation_id)}')">Open Proactive Chat</button>
+      <button type="button" class="btn small accent" data-action="open-conversation" data-conv-id="${escapeHtml(latest.conversation_id)}">Open Proactive Chat</button>
     `;
   } else {
     banner.classList.add("hidden");
@@ -219,7 +221,7 @@ function renderCustomerConversations(conversations) {
       const statusCls = conv.status === "escalated" ? "danger" : conv.status === "active" ? "warning" : "success";
       const intentText = conv.current_intent || (conv.is_proactive ? "proactive_outreach" : "general_support");
       return `
-        <button type="button" class="conv-item ${isActive ? "active" : ""}" data-conv-id="${escapeHtml(conv.conversation_id)}" onclick="openConversation('${escapeHtml(conv.conversation_id)}')">
+        <button type="button" class="conv-item ${isActive ? "active" : ""}" data-action="open-conversation" data-conv-id="${escapeHtml(conv.conversation_id)}">
           <div class="conv-item-top">
             <strong class="mono-num" style="font-size:12px;">${escapeHtml(conv.conversation_id)}</strong>
             <span class="pill ${statusCls}">${escapeHtml(conv.status)}</span>
@@ -571,7 +573,7 @@ async function loadHandoffs() {
   list.innerHTML = state.handoffs
     .map(
       (h) => `
-      <div class="queue-item ${h.handoff_id === state.activeHandoffId ? "active" : ""}" data-handoff-id="${escapeHtml(h.handoff_id)}" tabindex="0" role="button" onclick="selectHandoff('${escapeHtml(h.handoff_id)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectHandoff('${escapeHtml(h.handoff_id)}')}">
+      <div class="queue-item ${h.handoff_id === state.activeHandoffId ? "active" : ""}" data-action="select-handoff" data-handoff-id="${escapeHtml(h.handoff_id)}" tabindex="0" role="button">
         <div class="queue-item-head">
           <strong>${escapeHtml(h.customer_profile.name)}</strong>
           <span class="pill ${h.priority === "critical" ? "danger" : "warning"}">${escapeHtml(h.priority.toUpperCase())}</span>
@@ -703,7 +705,7 @@ async function loadProactiveAlerts() {
           <p class="alert-message">${escapeHtml(a.outreach_message)}</p>
         </div>
         <div>
-          <button type="button" class="btn small primary" onclick="openConversation('${escapeHtml(a.conversation_id)}')">Open Customer Chat</button>
+          <button type="button" class="btn small primary" data-action="open-conversation" data-conv-id="${escapeHtml(a.conversation_id)}">Open Customer Chat</button>
         </div>
       </div>`
     )
@@ -917,6 +919,32 @@ function connectSSE() {
     setSSEStatus("Reconnecting SSE", "warning");
   };
 }
+
+// --- Delegated Event Listeners (XSS-safe data-* dispatch) ---
+["proactiveBanner", "customerConversationsList", "proactiveAlertsList"].forEach((id) => {
+  document.getElementById(id)?.addEventListener("click", (e) => {
+    const btn = e.target.closest('[data-action="open-conversation"]');
+    if (btn?.dataset.convId) {
+      openConversation(btn.dataset.convId);
+    }
+  });
+});
+
+const handoffListEl = document.getElementById("handoffList");
+handoffListEl?.addEventListener("click", (e) => {
+  const item = e.target.closest('[data-action="select-handoff"]');
+  if (item?.dataset.handoffId) {
+    selectHandoff(item.dataset.handoffId);
+  }
+});
+handoffListEl?.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  const item = e.target.closest('[data-action="select-handoff"]');
+  if (item?.dataset.handoffId) {
+    e.preventDefault();
+    selectHandoff(item.dataset.handoffId);
+  }
+});
 
 // Init
 (async function init() {
