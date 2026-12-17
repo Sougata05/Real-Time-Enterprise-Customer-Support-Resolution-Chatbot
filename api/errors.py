@@ -155,4 +155,5 @@ def register_exception_handlers(app: FastAPI) -> None:
                 message="An unexpected internal error occurred",
                 details=None,
             ),
+            headers={"X-Request-ID": rid},
         )
