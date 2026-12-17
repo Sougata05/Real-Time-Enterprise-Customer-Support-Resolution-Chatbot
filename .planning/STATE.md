@@ -2,18 +2,17 @@
 
 **Last Updated:** 2026-12-17
 **Milestone:** 1 — API-Base Transformation
-**Current Phase:** Phase 2 — API Key Auth, RBAC Scopes & Security Hardening (Ready to Plan)
-**Status:** Phase 1 Complete & Verified (`PASSED`, `14/14` truths, `17/17` tests passing)
+**Current Phase:** Phase 2 — API Key Auth, RBAC Scopes & Security Hardening (Planned & Verified)
+**Status:** Phase 1 Complete; Phase 2 planned (`02-01-PLAN.md`, `02-02-PLAN.md`, `02-03-PLAN.md` verified `PASS` against `SEC-01`..`SEC-06`)
 
 ## Active Context
 
-- **Phase 1 Completed (`01-fastapi-foundation`):**
-  - `requirements.txt` updated with `fastapi>=0.115.6` (`0.168.2` installed), `uvicorn[standard]>=0.34.0` (`0.58.0` installed), `jinja2>=3.1.0`, `httpx>=0.28.1`, `python-dotenv>=1.0.0`; `Flask` removed.
-  - `api/` modular package built: `api/app.py`, `api/dependencies.py`, `api/errors.py`, `api/middleware.py` (pure ASGI `RequestContextMiddleware` & `PayloadLimitMiddleware`), `api/schemas/*` (8 modules), `api/routers/*` (10 modules covering all 17 `/api/v1/*` routes + optional UI mount).
-  - `app.py` refactored to thin Uvicorn entrypoint (`create_app`, `application`).
-  - `tests/test_chatbot.py` (9 tests) migrated to `TestClient` + `/api/v1/*` and `tests/test_api_v1.py` (8 contract tests) added; full suite (`17` tests) passing.
-  - Verification report written to `.planning/phases/01-fastapi-foundation/01-VERIFICATION.md`.
+- **Phase 1 (`01-fastapi-foundation`):** Completed & verified (`17/17` tests passing).
+- **Phase 2 (`02-auth-rbac-security`):** Research completed (`.planning/phases/02-auth-rbac-security/02-RESEARCH.md`) and 3-wave plans verified (`PASS`, 0 blockers, 0 warnings):
+  - `02-01-PLAN.md` (Wave 1): `config.py` + `.env.example` security/rate-limit settings, `api_keys` SQLite CRUD + bootstrap seeding (`db/database.py`), `AuthenticationError` / `RateLimitExceededError` (`api/errors.py`), `api/security.py` (`X-API-Key` + `Authorization: Bearer`, `ROLE_SCOPES`, `assert_customer_access`), and `/api/v1/keys` tracer slice.
+  - `02-02-PLAN.md` (Wave 2): Per-app `InMemoryRateLimiter` (`api/rate_limit.py`), full 20-route RBAC matrix & ownership guards, `ChatbotOrchestrator` conversation IDOR fix (`403`/`404`), `mask_pii()` across all 4 unredacted paths (`scorer.score`, `workflows.execute`, `send_agent_reply`, `submit_survey`), customer-scoped SSE filtering (`EventBus.stream`), and `ENABLE_DEMO_ENDPOINTS` guard on `/api/v1/demo/reset`.
+  - `02-03-PLAN.md` (Wave 3): `static/app.js` `escapeHtml` quoting & `data-*` event delegation (`SEC-06`), authenticated `TestClient` `setUp()` in `tests/test_chatbot.py` & `tests/test_api_v1.py`, and `tests/test_security.py` covering `SEC-01`..`SEC-06`.
 
 ## Next Action
 
-Run `/gsd-plan-phase 2` (or `/gsd-discuss-phase 2`) to design and execute **Phase 2: API Key Auth, RBAC Scopes & Security Hardening** (`SEC-01`..`SEC-06`).
+Run `/gsd-execute-phase 2` to execute Waves 1–3 of Phase 2.
