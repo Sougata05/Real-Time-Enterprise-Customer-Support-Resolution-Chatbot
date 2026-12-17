@@ -1,0 +1,97 @@
+"""FastAPI application factory wiring state, middleware, exception handlers, and routers."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+from api.errors import register_exception_handlers
+from api.middleware import PayloadLimitMiddleware, RequestContextMiddleware
+from api.routers import v1_router
+from api.routers.ui import create_ui_router
+from config import BASE_DIR, SETTINGS
+from db.database import SupportDatabase
+from ml.intent_model import IntentClassifier
+from services.chatbot_orchestrator import ChatbotOrchestrator
+from services.event_bus import EventBus
+from services.handoff_service import HandoffService
+from services.proactive_outreach import ProactiveOutreachEngine
+from services.survey_feedback import SurveyFeedbackService
+
+
+def _configure_logging() -> None:
+    api_logger = logging.getLogger("resolveai.api")
+    if not api_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        api_logger.addHandler(handler)
+        api_logger.propagate = False
+    level = getattr(logging, SETTINGS.log_level.upper(), logging.INFO)
+    api_logger.setLevel(level)
+
+
+def create_app(
+    db_path: str | Path | None = None,
+    confidence_threshold: float | None = None,
+    model_path: str | Path | None = None,
+) -> FastAPI:
+    """Create and configure the FastAPI application instance."""
+    _configure_logging()
+
+    app = FastAPI(
+        title=SETTINGS.app_name,
+        version="1.0.0",
+        description="Enterprise Customer Support & Resolution API",
+        docs_url="/docs",
+        redoc_url="/redoc",
+        openapi_url="/openapi.json",
+    )
+
+    db = SupportDatabase(Path(db_path)) if db_path else SupportDatabase()
+    intent_clf = IntentClassifier(model_path=Path(model_path)) if model_path else IntentClassifier()
+    orchestrator = ChatbotOrchestrator(
+        db=db,
+        intent_classifier=intent_clf,
+        confidence_threshold=confidence_threshold,
+    )
+    proactive_engine = ProactiveOutreachEngine(db=db)
+    handoff_service = HandoffService(db=db)
+    survey_service = SurveyFeedbackService(db=db, intent_classifier=intent_clf)
+    event_bus = EventBus()
+
+    app.state.db = db
+    app.state.intent_clf = intent_clf
+    app.state.orchestrator = orchestrator
+    app.state.proactive_engine = proactive_engine
+    app.state.handoff_service = handoff_service
+    app.state.survey_service = survey_service
+    app.state.event_bus = event_bus
+
+    # Middleware onion order: last registered executes outermost on incoming requests.
+    app.add_middleware(PayloadLimitMiddleware, max_bytes=SETTINGS.max_request_bytes)
+    app.add_middleware(RequestContextMiddleware)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=SETTINGS.cors_origins,
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["X-Request-ID"],
+    )
+
+    register_exception_handlers(app)
+    app.include_router(v1_router)
+
+    if SETTINGS.serve_web_ui:
+        app.include_router(create_ui_router())
+        app.mount(
+            "/static",
+            StaticFiles(directory=str(BASE_DIR / "static")),
+            name="static",
+        )
+
+    return app
