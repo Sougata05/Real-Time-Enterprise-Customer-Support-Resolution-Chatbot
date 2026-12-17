@@ -21,6 +21,7 @@ _HTTP_STATUS_CODES: dict[int, str] = {
     404: "NOT_FOUND",
     405: "METHOD_NOT_ALLOWED",
     413: "PAYLOAD_TOO_LARGE",
+    429: "TOO_MANY_REQUESTS",
 }
 
 
@@ -34,12 +35,34 @@ class DomainError(Exception):
         status_code: int = 400,
         code: str = "DOMAIN_ERROR",
         details: Any = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.message = message
         self.status_code = status_code
         self.code = code
         self.details = details
+        self.headers = headers
+
+
+class AuthenticationError(DomainError):
+    """Raised when an API key is missing, invalid, inactive, or revoked."""
+
+    def __init__(
+        self,
+        message: str = "Invalid or missing API key",
+        *,
+        details: Any = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        merged_headers = {"WWW-Authenticate": "ApiKey, Bearer", **(headers or {})}
+        super().__init__(
+            message,
+            status_code=401,
+            code="UNAUTHORIZED",
+            details=details,
+            headers=merged_headers,
+        )
 
 
 class EntityNotFoundError(DomainError):
@@ -61,6 +84,31 @@ class AuthorizationError(DomainError):
 
     def __init__(self, message: str = "Forbidden", *, details: Any = None) -> None:
         super().__init__(message, status_code=403, code="FORBIDDEN", details=details)
+
+
+class RateLimitExceededError(DomainError):
+    """Raised when a caller exceeds a configured request rate budget."""
+
+    def __init__(
+        self,
+        *,
+        retry_after: int = 1,
+        message: str = "Rate limit exceeded. Retry later.",
+        details: Any = None,
+    ) -> None:
+        effective_retry_after = max(1, int(retry_after))
+        effective_details = (
+            details
+            if details is not None
+            else {"retry_after_seconds": effective_retry_after}
+        )
+        super().__init__(
+            message,
+            status_code=429,
+            code="TOO_MANY_REQUESTS",
+            details=effective_details,
+            headers={"Retry-After": str(effective_retry_after)},
+        )
 
 
 def build_error_payload(
@@ -95,6 +143,7 @@ def register_exception_handlers(app: FastAPI) -> None:
                 message=exc.message,
                 details=exc.details,
             ),
+            headers=exc.headers,
         )
 
     @app.exception_handler(PayloadTooLargeError)

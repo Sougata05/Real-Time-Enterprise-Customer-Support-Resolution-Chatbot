@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import logging
+import secrets
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -16,6 +20,14 @@ from data.seed_data import SEED_CUSTOMERS, export_training_artifacts
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def hash_api_key(raw_key: str, pepper: str = "") -> str:
+    """Hash a raw API key using HMAC-SHA256 when peppered, otherwise SHA-256."""
+    encoded_key = raw_key.encode("utf-8")
+    if pepper:
+        return hmac.new(pepper.encode("utf-8"), encoded_key, hashlib.sha256).hexdigest()
+    return hashlib.sha256(encoded_key).hexdigest()
 
 
 class SupportDatabase:
@@ -154,6 +166,22 @@ class SupportDatabase:
                     used_in_training INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS api_keys (
+                    key_id TEXT PRIMARY KEY,
+                    key_prefix TEXT NOT NULL,
+                    key_hash TEXT NOT NULL UNIQUE,
+                    name TEXT NOT NULL,
+                    role TEXT NOT NULL CHECK (role IN ('customer', 'agent', 'admin')),
+                    scopes_json TEXT NOT NULL DEFAULT '[]',
+                    customer_id TEXT DEFAULT NULL,
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    last_used_at TEXT DEFAULT NULL,
+                    revoked_at TEXT DEFAULT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_api_keys_customer ON api_keys(customer_id);
                 """
             )
 
@@ -726,3 +754,185 @@ class SupportDatabase:
                 "languages": {r["detected_language"]: r["cnt"] for r in lang_rows},
                 "industries": {r["industry"]: r["cnt"] for r in industry_rows},
             }
+
+    # --- API Keys ---
+    def _hydrate_api_key(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "key_id": row["key_id"],
+            "key_prefix": row["key_prefix"],
+            "name": row["name"],
+            "role": row["role"],
+            "scopes": json.loads(row["scopes_json"]),
+            "customer_id": row["customer_id"],
+            "is_active": bool(row["is_active"]),
+            "created_at": row["created_at"],
+            "last_used_at": row["last_used_at"],
+            "revoked_at": row["revoked_at"],
+        }
+
+    def create_api_key(
+        self,
+        *,
+        name: str,
+        role: str,
+        scopes: list[str] | tuple[str, ...] | None = None,
+        customer_id: str | None = None,
+        raw_key: str | None = None,
+        pepper: str = "",
+    ) -> dict[str, Any]:
+        """Create and persist a hashed API key, returning the plaintext key once."""
+        if role not in ("customer", "agent", "admin"):
+            raise ValueError(f"Invalid API key role: {role}")
+        if role == "customer":
+            if not customer_id or not self.get_customer(customer_id):
+                raise ValueError(f"Customer {customer_id} not found")
+        elif customer_id is not None:
+            raise ValueError("customer_id is only allowed for customer-role API keys")
+
+        if raw_key is not None:
+            plaintext = raw_key.strip()
+            if not plaintext:
+                raise ValueError("API key must not be empty")
+        else:
+            plaintext = f"rai_{role[:3]}_{secrets.token_urlsafe(32)}"
+
+        key_id = f"KEY-{uuid.uuid4().hex[:8].upper()}"
+        key_prefix = plaintext[:14]
+        key_hash = hash_api_key(plaintext, pepper=pepper)
+        scopes_json = json.dumps(list(scopes) if scopes is not None else [])
+        now = utc_now()
+
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO api_keys (
+                    key_id, key_prefix, key_hash, name, role,
+                    scopes_json, customer_id, is_active, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                """,
+                (key_id, key_prefix, key_hash, name, role, scopes_json, customer_id, now),
+            )
+            row = conn.execute(
+                "SELECT * FROM api_keys WHERE key_id = ?", (key_id,)
+            ).fetchone()
+            assert row is not None
+            hydrated = self._hydrate_api_key(row)
+        return {**hydrated, "api_key": plaintext}
+
+    def authenticate_api_key(self, raw_key: str, *, pepper: str = "") -> dict[str, Any] | None:
+        """Verify a raw API key against active stored hashes using constant-time comparison."""
+        cleaned = raw_key.strip()
+        if not cleaned:
+            return None
+        candidate_hash = hash_api_key(cleaned, pepper=pepper)
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM api_keys WHERE key_hash = ?", (candidate_hash,)
+            ).fetchone()
+            if not row:
+                return None
+            if not hmac.compare_digest(row["key_hash"], candidate_hash):
+                return None
+            if not bool(row["is_active"]) or row["revoked_at"] is not None:
+                return None
+            now = utc_now()
+            conn.execute(
+                "UPDATE api_keys SET last_used_at = ? WHERE key_id = ?",
+                (now, row["key_id"]),
+            )
+            hydrated = self._hydrate_api_key(row)
+            hydrated["last_used_at"] = now
+            return hydrated
+
+    def list_api_keys(self, *, include_revoked: bool = True) -> list[dict[str, Any]]:
+        """List stored API key metadata without key hashes."""
+        with self.connect() as conn:
+            query = "SELECT * FROM api_keys"
+            if not include_revoked:
+                query += " WHERE is_active = 1 AND revoked_at IS NULL"
+            query += " ORDER BY created_at DESC, rowid DESC"
+            rows = conn.execute(query).fetchall()
+            return [self._hydrate_api_key(r) for r in rows]
+
+    def get_api_key(self, key_id: str) -> dict[str, Any] | None:
+        """Fetch metadata for a single API key by key_id."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM api_keys WHERE key_id = ?", (key_id,)
+            ).fetchone()
+            return self._hydrate_api_key(row) if row else None
+
+    def revoke_api_key(self, key_id: str) -> dict[str, Any] | None:
+        """Soft-revoke an API key by marking it inactive and setting revoked_at."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM api_keys WHERE key_id = ?", (key_id,)
+            ).fetchone()
+            if not row:
+                return None
+            now = utc_now()
+            conn.execute(
+                """
+                UPDATE api_keys
+                SET is_active = 0, revoked_at = COALESCE(revoked_at, ?)
+                WHERE key_id = ?
+                """,
+                (now, key_id),
+            )
+        return self.get_api_key(key_id)
+
+    def ensure_bootstrap_keys(
+        self,
+        *,
+        pepper: str = "",
+        admin_key: str = "",
+        agent_key: str = "",
+        customer_key: str = "",
+        customer_id: str = "CUST-101",
+    ) -> dict[str, str]:
+        """Idempotently seed configured bootstrap API keys or generate one initial local admin key."""
+        seeded: dict[str, str] = {}
+        entries: list[tuple[str, str, str, str | None]] = [
+            ("admin", "bootstrap-admin", admin_key.strip(), None),
+            ("agent", "bootstrap-agent", agent_key.strip(), None),
+            ("customer", "bootstrap-customer", customer_key.strip(), customer_id),
+        ]
+
+        for role, name, raw, cid in entries:
+            if not raw:
+                continue
+            key_hash = hash_api_key(raw, pepper=pepper)
+            with self.connect() as conn:
+                existing = conn.execute(
+                    "SELECT key_id FROM api_keys WHERE key_hash = ?", (key_hash,)
+                ).fetchone()
+            if existing:
+                continue
+            created = self.create_api_key(
+                name=name,
+                role=role,
+                customer_id=cid,
+                raw_key=raw,
+                pepper=pepper,
+            )
+            seeded[role] = created["key_id"]
+
+        if not admin_key.strip():
+            with self.connect() as conn:
+                active_admin = conn.execute(
+                    "SELECT 1 FROM api_keys WHERE role = 'admin' AND is_active = 1 AND revoked_at IS NULL LIMIT 1"
+                ).fetchone()
+            if not active_admin:
+                generated = self.create_api_key(
+                    name="bootstrap-admin",
+                    role="admin",
+                    pepper=pepper,
+                )
+                seeded["admin"] = generated["key_id"]
+                logging.getLogger("resolveai.api").warning(
+                    "Generated one-time bootstrap admin API key (%s): %s",
+                    generated["key_id"],
+                    generated["api_key"],
+                )
+
+        return seeded

@@ -38,6 +38,8 @@ def create_app(
     db_path: str | Path | None = None,
     confidence_threshold: float | None = None,
     model_path: str | Path | None = None,
+    enable_demo_endpoints: bool | None = None,
+    rate_limit_overrides: dict[str, int] | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     _configure_logging()
@@ -52,6 +54,13 @@ def create_app(
     )
 
     db = SupportDatabase(Path(db_path)) if db_path else SupportDatabase()
+    db.ensure_bootstrap_keys(
+        pepper=SETTINGS.api_key_pepper,
+        admin_key=SETTINGS.bootstrap_admin_api_key,
+        agent_key=SETTINGS.bootstrap_agent_api_key,
+        customer_key=SETTINGS.bootstrap_customer_api_key,
+        customer_id=SETTINGS.bootstrap_customer_id,
+    )
     intent_clf = IntentClassifier(model_path=Path(model_path)) if model_path else IntentClassifier()
     orchestrator = ChatbotOrchestrator(
         db=db,
@@ -70,6 +79,12 @@ def create_app(
     app.state.handoff_service = handoff_service
     app.state.survey_service = survey_service
     app.state.event_bus = event_bus
+    app.state.enable_demo_endpoints = (
+        SETTINGS.enable_demo_endpoints
+        if enable_demo_endpoints is None
+        else enable_demo_endpoints
+    )
+    app.state.rate_limit_overrides = dict(rate_limit_overrides or {})
 
     # Middleware onion order: last registered executes outermost on incoming requests.
     app.add_middleware(PayloadLimitMiddleware, max_bytes=SETTINGS.max_request_bytes)

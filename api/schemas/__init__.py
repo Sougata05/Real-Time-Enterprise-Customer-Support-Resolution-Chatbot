@@ -32,6 +32,12 @@ from api.schemas.handoffs import (
     TranscriptEntrySchema,
 )
 from api.schemas.health import HealthResponse, ModelStatsSchema
+from api.schemas.keys import (
+    APIKeyCreateRequest,
+    APIKeyCreateResponse,
+    APIKeyRevokeResponse,
+    APIKeySummarySchema,
+)
 from api.schemas.proactive import ProactiveAlertSchema, ProactiveScanRequest, ProactiveScanResponse
 from api.schemas.settings import DemoResetResponse, ThresholdUpdateRequest, ThresholdUpdateResponse
 from api.schemas.surveys import (
@@ -50,6 +56,10 @@ ConversationContextResponse.model_rebuild(
 )
 
 __all__ = [
+    "APIKeyCreateRequest",
+    "APIKeyCreateResponse",
+    "APIKeyRevokeResponse",
+    "APIKeySummarySchema",
     "AnalyticsResponse",
     "AnalyticsSummarySchema",
     "ChatRequest",

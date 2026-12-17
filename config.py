@@ -52,6 +52,19 @@ class Settings:
     serve_web_ui: bool = os.getenv("SERVE_WEB_UI", "true").lower() == "true"
     log_level: str = os.getenv("LOG_LEVEL", "INFO").upper()
 
+    # Security, API key authentication, demo endpoint gate, and rate limiting.
+    api_key_pepper: str = os.getenv("API_KEY_PEPPER", "")
+    bootstrap_admin_api_key: str = os.getenv("BOOTSTRAP_ADMIN_API_KEY", "")
+    bootstrap_agent_api_key: str = os.getenv("BOOTSTRAP_AGENT_API_KEY", "")
+    bootstrap_customer_api_key: str = os.getenv("BOOTSTRAP_CUSTOMER_API_KEY", "")
+    bootstrap_customer_id: str = os.getenv("BOOTSTRAP_CUSTOMER_ID", "CUST-101")
+    enable_demo_endpoints: bool = os.getenv("ENABLE_DEMO_ENDPOINTS", "false").lower() == "true"
+    rate_limit_enabled: bool = os.getenv("RATE_LIMIT_ENABLED", "true").lower() == "true"
+    rate_limit_window_seconds: int = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60"))
+    rate_limit_default_requests: int = int(os.getenv("RATE_LIMIT_DEFAULT_REQUESTS", "120"))
+    rate_limit_chat_requests: int = int(os.getenv("RATE_LIMIT_CHAT_REQUESTS", "30"))
+    rate_limit_retrain_requests: int = int(os.getenv("RATE_LIMIT_RETRAIN_REQUESTS", "5"))
+
     # Resolution confidence threshold below which the bot escalates to a human agent.
     confidence_threshold: float = float(os.getenv("CONFIDENCE_THRESHOLD", "0.65"))
 
