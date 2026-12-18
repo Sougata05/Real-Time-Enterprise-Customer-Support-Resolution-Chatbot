@@ -1,23 +1,19 @@
 # Project State
 
-**Last Updated:** 2026-12-17
+**Last Updated:** 2026-12-18
 **Milestone:** 1 — API-Base Transformation
-**Current Phase:** Phase 3 — Database Hardening, CRUD APIs & Domain Integrity (Ready to Plan)
-**Status:** Phase 2 Complete & Verified (`passed`, `26/26` tests passing)
+**Current Phase:** Phase 3 — Database Hardening, CRUD APIs & Domain Integrity (Planned & Verified)
+**Status:** Phase 2 Complete; Phase 3 planned (`03-01-PLAN.md`, `03-02-PLAN.md`, `03-03-PLAN.md` verified `PASS` against `DATA-01`..`DATA-05`)
 
 ## Active Context
 
 - **Phase 1 (`01-fastapi-foundation`):** Completed & verified (`API-01`..`API-05`).
-- **Phase 2 (`02-auth-rbac-security`):** Completed & verified (`SEC-01`..`SEC-06`):
-  - `db/database.py`: Added `api_keys` table (no cascading FK on `customer_id`), `hash_api_key`, `create_api_key`, `authenticate_api_key`, `list_api_keys`, `revoke_api_key`, and `ensure_bootstrap_keys`.
-  - `api/security.py`, `api/errors.py`, `api/schemas/keys.py`, `api/routers/keys.py`: Dual `X-API-Key` + `Authorization: Bearer` authentication, `customer`/`agent`/`admin` RBAC scopes across all 20 `/api/v1/*` routes, `401`/`403`/`429` uniform error envelopes, and `/api/v1/keys` CRUD.
-  - `api/rate_limit.py`: Per-app thread-safe sliding-window `InMemoryRateLimiter` (`default`, `chat`, `retrain` buckets + IP limiting on `/health`).
-  - `services/chatbot_orchestrator.py`, `handoff_service.py`, `survey_feedback.py`, `event_bus.py`: Blocked cross-customer conversation IDOR (`403`/`404`), applied `mask_pii()` on all 4 unredacted paths (`scorer.score`, `workflows.execute`, `send_agent_reply`, `submit_survey`), and added customer-scoped SSE stream filtering.
-  - `api/routers/settings.py`: Gated `POST /api/v1/demo/reset` behind `ENABLE_DEMO_ENDPOINTS` + `admin` scope.
-  - `static/app.js`: Hardened `escapeHtml` (`&quot;`, `&#39;`) and replaced inline `onclick`/`onkeydown` handlers with `data-*` delegated listeners.
-  - `tests/`: Updated `tests/test_chatbot.py` & `tests/test_api_v1.py` with authenticated headers and added `tests/test_security.py` (9 tests); full suite `26/26` passing (`python -m unittest discover -s tests -v`).
-  - Verification report written to `.planning/phases/02-auth-rbac-security/02-VERIFICATION.md`.
+- **Phase 2 (`02-auth-rbac-security`):** Completed & verified (`SEC-01`..`SEC-06`, `26/26` tests passing).
+- **Phase 3 (`03-database-crud-integrity`):** Research completed (`.planning/phases/03-database-crud-integrity/03-RESEARCH.md`) and 3-wave plans verified (`PASS`, 0 blockers, 0 warnings):
+  - `03-01-PLAN.md` (Wave 1): SQLite WAL/PRAGMAs (`busy_timeout=5000`, `synchronous=NORMAL`, `foreign_keys=ON`), re-entrant `transaction()` (`BEGIN IMMEDIATE` + `SAVEPOINT`), 17 secondary/unique indexes (`idx_surveys_conversation_unique`), `DatabaseConflictError`/`DomainConflictError` (`409 CONFLICT`), `customers:write`/`settings:read` scopes, `system_settings`/`kb_docs`/`workflows`/`workflow_executions` tables & independent seeding, `GET/PATCH /api/v1/settings` tracer slice, and distinct survey conversation IDs in `test_sec02_full_20_route_rbac_matrix`.
+  - `03-02-PLAN.md` (Wave 2): Customer & Customer Record CRUD (`POST/GET/PATCH/DELETE /api/v1/customers`, `GET/POST/PATCH /api/v1/customers/{id}/records`) with cascade & API key revocation, `RLock`-guarded `KnowledgeRetriever.reload()` + dynamic `ResolutionConfidenceScorer`, and `/api/v1/kb/docs` + `/api/v1/workflows` CRUD with live RAG sync on mutations and `/demo/reset`.
+  - `03-03-PLAN.md` (Wave 3): 7-language `escalated_followup`, atomic `ChatbotOrchestrator.handle_message` (`db.transaction()`), boundary record-ID matching & `workflow_executions` idempotency, resolved handoff `409` guard (preserving `claimed -> claimed`), duplicate survey `409`, atomic proactive outreach, `tests/test_data_integrity.py`, and OpenAPI/RBAC updates.
 
 ## Next Action
 
-Run `/gsd-plan-phase 3` (or `/gsd-discuss-phase 3`) to design and execute **Phase 3: Database Hardening, CRUD APIs & Domain Integrity** (`DATA-01`..`DATA-05`).
+Run `/gsd-execute-phase 3` to execute Waves 1–3 of Phase 3.
