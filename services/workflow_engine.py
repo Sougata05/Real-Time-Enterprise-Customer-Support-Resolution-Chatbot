@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Any
 
@@ -29,12 +30,45 @@ def _fmt_inr(amount: float) -> str:
     return f"{prefix}{formatted_whole}.{dec}"
 
 
-def _find_record(customer: dict[str, Any], preferred_types: tuple[str, ...]) -> dict[str, Any] | None:
+def _find_record(
+    customer: dict[str, Any],
+    preferred_types: tuple[str, ...],
+    user_text: str = "",
+) -> dict[str, Any] | None:
     records = customer.get("records", [])
-    for r in records:
-        if r["record_type"] in preferred_types:
-            return r
-    return records[0] if records else None
+    if not records:
+        return None
+
+    if user_text:
+        preferred_pool = [r for r in records if r["record_type"] in preferred_types]
+        for pool in (preferred_pool, records):
+            for rec in pool:
+                rec_id = str(rec["record_id"])
+                if re.search(rf"(?<![A-Z0-9-]){re.escape(rec_id)}(?![A-Z0-9-])", user_text, re.I):
+                    return rec
+
+        for rec in preferred_pool:
+            m = re.search(r"-(\d{3,})$", str(rec["record_id"]))
+            if m and re.search(rf"(?<!\d){re.escape(m.group(1))}(?!\d)", user_text):
+                return rec
+
+    for rec in records:
+        if rec["record_type"] in preferred_types:
+            return rec
+    return records[0]
+
+
+_INTENT_RECORD_TYPES: dict[str, tuple[str, ...]] = {
+    "order_tracking_delay": ("order",),
+    "refund_return": ("order",),
+    "payment_failed": ("autopay", "order"),
+    "network_outage_signal": ("telecom_plan",),
+    "roaming_billing": ("telecom_plan",),
+    "sim_activation": ("telecom_plan",),
+    "duplicate_charge_dispute": ("bank_transaction",),
+    "card_freeze_replacement": ("bank_transaction",),
+    "insurance_claim_status": ("insurance_claim",),
+}
 
 
 class WorkflowEngine:
@@ -50,17 +84,31 @@ class WorkflowEngine:
         customer: dict[str, Any],
         language: str,
         user_text: str,
+        conversation_id: str | None = None,
     ) -> dict[str, Any]:
         """Execute autonomous workflow and return personalized INR action details."""
+        preferred_types = _INTENT_RECORD_TYPES.get(intent)
+        rec = _find_record(customer, preferred_types, user_text) if preferred_types else None
+        rec_id = rec["record_id"] if rec else ""
+        if conversation_id and intent in _INTENT_RECORD_TYPES:
+            existing = self.db.get_workflow_execution(conversation_id, intent, rec_id)
+            if existing:
+                return {
+                    "resolved": True,
+                    "action_taken": existing["action_taken"],
+                    "record_id": rec_id,
+                    "summary": existing["summary"],
+                }
+
         tier = customer["tier"]
         prev_note = (
             f" Based on your {tier} profile"
             + (f" and recent history ({customer['previous_interactions'][-1]})" if customer.get("previous_interactions") else "")
             + ","
         )
+        result: dict[str, Any] | None = None
 
         if intent == "order_tracking_delay":
-            rec = _find_record(customer, ("order",))
             if rec:
                 credit = 500.00
                 self.db.update_record_status(
@@ -79,10 +127,9 @@ class WorkflowEngine:
                     bn=f"আমি আপনার অর্ডার {rec['record_id']} ({rec['title']}) পরীক্ষা করেছি: {rec['eta']}। দেরির জন্য আমি স্বয়ংক্রিয়ভাবে আপনার BharatKart Pay ওয়ালেটে {credit_str} সৌজন্য ক্রেডিট যোগ করেছি।",
                     pt=f"Verifiquei seu pedido {rec['record_id']} ({rec['title']}): {rec['eta']}. Apliquei automaticamente um crédito de {credit_str} na sua conta.",
                 )
-                return {"resolved": True, "action_taken": f"Applied {credit_str} delay credit & shared tracking", "record_id": rec["record_id"], "summary": msg}
+                result = {"resolved": True, "action_taken": f"Applied {credit_str} delay credit & shared tracking", "record_id": rec["record_id"], "summary": msg}
 
         elif intent == "refund_return":
-            rec = _find_record(customer, ("order",))
             if rec:
                 refund_amt = float(rec["amount"])
                 refund_str = _fmt_inr(refund_amt)
@@ -103,10 +150,9 @@ class WorkflowEngine:
                     bn=f"অর্ডার {rec['record_id']} ({refund_str})-এর জন্য আমি তাৎক্ষণিক UPI/ব্যাংক রিফান্ড জারি করেছি এবং রিভার্স পিকআপ লেবেল {label_id} {customer['email']}-এ পাঠিয়েছি।",
                     pt=f"Para o pedido {rec['record_id']} ({refund_str}), emiti um reembolso imediato e enviei a etiqueta {label_id} para {customer['email']}.",
                 )
-                return {"resolved": True, "action_taken": f"Issued {refund_str} refund & pickup {label_id}", "record_id": rec["record_id"], "summary": msg}
+                result = {"resolved": True, "action_taken": f"Issued {refund_str} refund & pickup {label_id}", "record_id": rec["record_id"], "summary": msg}
 
         elif intent == "payment_failed":
-            rec = _find_record(customer, ("autopay", "order"))
             if rec:
                 amt_str = _fmt_inr(float(rec["amount"]))
                 retry_token = f"https://pay.resolveai.in/upi-retry/{rec['record_id']}?t={uuid.uuid4().hex[:6]}"
@@ -126,10 +172,9 @@ class WorkflowEngine:
                     bn=f"আমি {rec['record_id']} ({amt_str}) পরীক্ষা করেছি। কোনো লেট ফি ছাড়াই ৪৮ ঘণ্টার হোল্ড বাড়ানো হয়েছে। নিরাপদ UPI/কার্ড রিট্রাই লিঙ্ক: {retry_token}",
                     pt=f"Verifiquei {rec['record_id']} ({amt_str}). Garanti 48h sem multas. Link seguro para nova tentativa: {retry_token}",
                 )
-                return {"resolved": True, "action_taken": "Generated encrypted UPI/Card retry link & 48h grace", "record_id": rec["record_id"], "summary": msg}
+                result = {"resolved": True, "action_taken": "Generated encrypted UPI/Card retry link & 48h grace", "record_id": rec["record_id"], "summary": msg}
 
         elif intent == "network_outage_signal":
-            rec = _find_record(customer, ("telecom_plan",))
             if rec:
                 credit_str = _fmt_inr(299.00)
                 self.db.update_record_status(
@@ -147,10 +192,9 @@ class WorkflowEngine:
                     bn=f"আমি {rec['title']}-এর টাওয়ার স্ট্যাটাস পরীক্ষা করেছি, আপনার নম্বরে রিমোট নেটওয়ার্ক রিফ্রেশ পাঠিয়েছি এবং পরবর্তী বিলে {credit_str} আউটেজ ক্রেডিট যোগ করেছি।",
                     pt=f"Verifiquei a torre para {rec['title']}, enviei uma atualização de rede remota e apliquei um crédito de {credit_str}.",
                 )
-                return {"resolved": True, "action_taken": f"Sent OTA network refresh & applied {credit_str} outage credit", "record_id": rec["record_id"], "summary": msg}
+                result = {"resolved": True, "action_taken": f"Sent OTA network refresh & applied {credit_str} outage credit", "record_id": rec["record_id"], "summary": msg}
 
         elif intent == "roaming_billing":
-            rec = _find_record(customer, ("telecom_plan",))
             if rec:
                 overage = float(rec["metadata"].get("roaming_overage", 3600.0))
                 adjusted = round(overage * 0.80, 2)
@@ -171,10 +215,9 @@ class WorkflowEngine:
                     bn=f"আমি আপনার রোমিং চার্জ ({overage_str}) পরীক্ষা করে ₹499/দিন আনলিমিটেড IR প্যাক যুক্ত করেছি এবং {adjusted_str} মওকুফ করেছি।",
                     pt=f"Apliquei o IR Pack retroativo sobre seus encargos de roaming ({overage_str}), reduzindo {adjusted_str}.",
                 )
-                return {"resolved": True, "action_taken": f"Applied retroactive IR Pack (-{adjusted_str})", "record_id": rec["record_id"], "summary": msg}
+                result = {"resolved": True, "action_taken": f"Applied retroactive IR Pack (-{adjusted_str})", "record_id": rec["record_id"], "summary": msg}
 
         elif intent == "sim_activation":
-            rec = _find_record(customer, ("telecom_plan",))
             code = f"LPA:1$esim.bharattel.in${uuid.uuid4().hex[:12].upper()}"
             if rec:
                 self.db.update_record_status(rec["record_id"], status="ESIM_PROVISIONED", metadata_patch={"esim_status": "ACTIVE"})
@@ -188,10 +231,9 @@ class WorkflowEngine:
                 bn=f"আমি Error 402 eKYC লক সরিয়ে দিয়েছি এবং আপনার নতুন eSIM অ্যাক্টিভেশন কোড তৈরি করেছি: `{code}`।",
                 pt=f"Removi o bloqueio 402 e gerei seu código eSIM: `{code}`.",
             )
-            return {"resolved": True, "action_taken": "Cleared Error 402 & provisioned eSIM token", "record_id": rec["record_id"] if rec else "", "summary": msg}
+            result = {"resolved": True, "action_taken": "Cleared Error 402 & provisioned eSIM token", "record_id": rec["record_id"] if rec else "", "summary": msg}
 
         elif intent == "duplicate_charge_dispute":
-            rec = _find_record(customer, ("bank_transaction",))
             if rec:
                 amt = float(rec["amount"])
                 amt_str = _fmt_inr(amt)
@@ -210,10 +252,9 @@ class WorkflowEngine:
                     bn=f"আমি {rec['title']}-এ {amt_str}-এর ডুপ্লিকেট চার্জ নিশ্চিত করেছি এবং তাৎক্ষণিকভাবে {amt_str} আপনার অ্যাকাউন্টে ফেরত ক্রেডিট করেছি।",
                     pt=f"Confirmei a cobrança duplicada em {rec['title']} ({amt_str}) e estornei {amt_str} imediatamente.",
                 )
-                return {"resolved": True, "action_taken": f"Issued {amt_str} duplicate charge reversal", "record_id": rec["record_id"], "summary": msg}
+                result = {"resolved": True, "action_taken": f"Issued {amt_str} duplicate charge reversal", "record_id": rec["record_id"], "summary": msg}
 
         elif intent == "card_freeze_replacement":
-            rec = _find_record(customer, ("bank_transaction",))
             new_last4 = "9104"
             if rec:
                 self.db.update_record_status(
@@ -231,10 +272,9 @@ class WorkflowEngine:
                 bn=f"আমি তাৎক্ষণিকভাবে আপনার কার্ড (4821) ফ্রিজ করেছি। নতুন ভার্চুয়াল RuPay কার্ড ({new_last4}) এখনই সক্রিয় এবং ফিজিক্যাল কার্ড BlueDart-এ ২ দিনে পৌঁছাবে।",
                 pt=f"Bloqueei imediatamente seu cartão final 4821. Seu novo cartão virtual ({new_last4}) já está ativo.",
             )
-            return {"resolved": True, "action_taken": "Froze card & issued instant virtual RuPay replacement", "record_id": rec["record_id"] if rec else "", "summary": msg}
+            result = {"resolved": True, "action_taken": "Froze card & issued instant virtual RuPay replacement", "record_id": rec["record_id"] if rec else "", "summary": msg}
 
         elif intent == "insurance_claim_status":
-            rec = _find_record(customer, ("insurance_claim",))
             if rec:
                 amt_str = _fmt_inr(float(rec["amount"]))
                 adj = rec["metadata"].get("adjuster", "Assigned Surveyor")
@@ -248,7 +288,18 @@ class WorkflowEngine:
                     bn=f"আপনার বিমা ক্লেম {rec['record_id']} ({amt_str}) বর্তমানে {rec['status']} পর্যায়ে রয়েছে (সার্ভেয়ার: {adj})। {rec['eta']}।",
                     pt=f"Seu sinistro {rec['record_id']} ({amt_str}) está na etapa {rec['status']} com {adj}. {rec['eta']}.",
                 )
-                return {"resolved": True, "action_taken": f"Retrieved live claim status for {rec['record_id']}", "record_id": rec["record_id"], "summary": msg}
+                result = {"resolved": True, "action_taken": f"Retrieved live claim status for {rec['record_id']}", "record_id": rec["record_id"], "summary": msg}
+
+        if result is not None:
+            if conversation_id and result["resolved"]:
+                self.db.record_workflow_execution(
+                    conversation_id=conversation_id,
+                    intent=intent,
+                    record_id=result["record_id"],
+                    action_taken=result["action_taken"],
+                    summary=result["summary"],
+                )
+            return result
 
         return {
             "resolved": False,
