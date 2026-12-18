@@ -7,11 +7,11 @@ from typing import Any
 from fastapi import APIRouter, Depends, Security
 
 from api.dependencies import get_db, get_survey_service
-from api.errors import EntityNotFoundError
+from api.errors import DomainConflictError, EntityNotFoundError
 from api.rate_limit import rate_limit
 from api.schemas.surveys import RetrainResponse, SurveyRequest, SurveyResponse
 from api.security import Principal, assert_customer_access, require_scope
-from db.database import SupportDatabase
+from db.database import DatabaseConflictError, SupportDatabase
 from services.survey_feedback import SurveyFeedbackService
 
 router = APIRouter(tags=["Surveys & Model"])
@@ -38,6 +38,8 @@ def submit_survey(
             comment=payload.comment,
             corrected_intent=payload.corrected_intent,
         )
+    except DatabaseConflictError as exc:
+        raise DomainConflictError(str(exc)) from exc
     except ValueError as exc:
         raise EntityNotFoundError(str(exc)) from exc
 

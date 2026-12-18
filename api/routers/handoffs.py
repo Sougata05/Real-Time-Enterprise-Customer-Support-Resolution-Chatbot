@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, Query, Security
 
 from api.dependencies import get_db, get_event_bus, get_handoff_service
-from api.errors import EntityNotFoundError
+from api.errors import DomainConflictError, EntityNotFoundError
 from api.rate_limit import rate_limit
 from api.schemas.common import PaginatedResponse, PaginationParams
 from api.schemas.handoffs import (
@@ -17,7 +17,7 @@ from api.schemas.handoffs import (
     HandoffSchema,
 )
 from api.security import Principal, require_scope
-from db.database import SupportDatabase
+from db.database import DatabaseConflictError, SupportDatabase
 from services.event_bus import EventBus
 from services.handoff_service import HandoffService
 
@@ -53,7 +53,10 @@ def claim_handoff(
     event_bus: EventBus = Depends(get_event_bus),
 ) -> dict[str, Any]:
     """Assign a pending handoff ticket to a human specialist."""
-    updated = handoff_service.claim_handoff(handoff_id, payload.agent_name)
+    try:
+        updated = handoff_service.claim_handoff(handoff_id, payload.agent_name)
+    except DatabaseConflictError as exc:
+        raise DomainConflictError(str(exc)) from exc
     if not updated:
         raise EntityNotFoundError(f"Handoff {handoff_id} not found")
     event_bus.publish(
@@ -78,13 +81,16 @@ def reply_handoff(
     event_bus: EventBus = Depends(get_event_bus),
 ) -> dict[str, Any]:
     """Send a human specialist reply and optionally resolve the escalated conversation."""
-    updated = handoff_service.send_agent_reply(
-        handoff_id=handoff_id,
-        agent_name=payload.agent_name,
-        reply_text=payload.reply_text,
-        resolve_ticket=payload.resolve_ticket,
-        resolution_notes=payload.resolution_notes,
-    )
+    try:
+        updated = handoff_service.send_agent_reply(
+            handoff_id=handoff_id,
+            agent_name=payload.agent_name,
+            reply_text=payload.reply_text,
+            resolve_ticket=payload.resolve_ticket,
+            resolution_notes=payload.resolution_notes,
+        )
+    except DatabaseConflictError as exc:
+        raise DomainConflictError(str(exc)) from exc
     if not updated:
         raise EntityNotFoundError(f"Handoff {handoff_id} not found")
     event_bus.publish(

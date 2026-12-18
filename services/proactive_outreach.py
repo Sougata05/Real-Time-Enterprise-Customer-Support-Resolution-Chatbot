@@ -50,15 +50,6 @@ class ProactiveOutreachEngine:
                 if not issue_type or not template_key:
                     continue
 
-                # Avoid duplicate alerts for the same customer+record+issue
-                existing = [
-                    a
-                    for a in self.db.list_proactive_alerts(cust["customer_id"])
-                    if a["record_id"] == rec["record_id"] and a["issue_type"] == issue_type
-                ]
-                if existing:
-                    continue
-
                 outreach_msg = localize(
                     lang,
                     template_key,
@@ -69,34 +60,44 @@ class ProactiveOutreachEngine:
                     eta=rec["eta"],
                 )
 
-                conv = self.db.create_conversation(
-                    customer_id=cust["customer_id"],
-                    industry=cust["industry"],
-                    detected_language=lang,
-                    is_proactive=True,
-                )
-                self.db.add_message(
-                    conversation_id=conv["conversation_id"],
-                    sender="bot",
-                    text=outreach_msg,
-                    language=lang,
-                    intent=f"proactive_{issue_type}",
-                    confidence=0.95,
-                    sentiment_score=0.25,
-                    anger_score=0.0,
-                    tone_used="proactive_helpful",
-                    metadata={"proactive_record_id": rec["record_id"]},
-                )
-                alert = self.db.create_proactive_alert(
-                    customer_id=cust["customer_id"],
-                    record_id=rec["record_id"],
-                    issue_type=issue_type,
-                    severity=severity,
-                    language=lang,
-                    outreach_message=outreach_msg,
-                    conversation_id=conv["conversation_id"],
-                    status="sent",
-                )
-                created_alerts.append(alert)
+                with self.db.transaction():
+                    # Avoid duplicate alerts for the same customer+record+issue atomically.
+                    existing = [
+                        a
+                        for a in self.db.list_proactive_alerts(cust["customer_id"])
+                        if a["record_id"] == rec["record_id"] and a["issue_type"] == issue_type
+                    ]
+                    if existing:
+                        continue
+
+                    conv = self.db.create_conversation(
+                        customer_id=cust["customer_id"],
+                        industry=cust["industry"],
+                        detected_language=lang,
+                        is_proactive=True,
+                    )
+                    self.db.add_message(
+                        conversation_id=conv["conversation_id"],
+                        sender="bot",
+                        text=outreach_msg,
+                        language=lang,
+                        intent=f"proactive_{issue_type}",
+                        confidence=0.95,
+                        sentiment_score=0.25,
+                        anger_score=0.0,
+                        tone_used="proactive_helpful",
+                        metadata={"proactive_record_id": rec["record_id"]},
+                    )
+                    alert = self.db.create_proactive_alert(
+                        customer_id=cust["customer_id"],
+                        record_id=rec["record_id"],
+                        issue_type=issue_type,
+                        severity=severity,
+                        language=lang,
+                        outreach_message=outreach_msg,
+                        conversation_id=conv["conversation_id"],
+                        status="sent",
+                    )
+                    created_alerts.append(alert)
 
         return created_alerts
