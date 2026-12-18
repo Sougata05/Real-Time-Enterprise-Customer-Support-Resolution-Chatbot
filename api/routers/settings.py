@@ -130,12 +130,14 @@ def reset_demo(
     _principal: Principal = Security(require_scope("demo:reset")),
     _rate_limit: None = Depends(rate_limit("default")),
     db: SupportDatabase = Depends(get_db),
+    orchestrator: ChatbotOrchestrator = Depends(get_orchestrator),
     event_bus: EventBus = Depends(get_event_bus),
 ) -> dict[str, Any]:
     """Reset conversations, handoffs, alerts, surveys, and feedback back to demo seed state."""
     if not getattr(request.app.state, "enable_demo_endpoints", False):
         raise AuthorizationError("Demo endpoints are disabled")
     db.reset_demo_data()
+    orchestrator.rag.reload(db.list_kb_docs(), workflows=db.get_workflows_map())
     event_bus.publish("demo_reset", {"status": "reset"})
     return {
         "status": "reset",

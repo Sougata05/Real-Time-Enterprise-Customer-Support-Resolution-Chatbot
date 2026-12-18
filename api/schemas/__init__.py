@@ -2,7 +2,18 @@
 
 from __future__ import annotations
 
-from api.schemas.analytics import AnalyticsResponse, AnalyticsSummarySchema, KBDocSchema
+from api.schemas.analytics import (
+    AnalyticsResponse,
+    AnalyticsSummarySchema,
+    KBDocCreateRequest,
+    KBDocDeleteResponse,
+    KBDocSchema,
+    KBDocUpdateRequest,
+    WorkflowCreateRequest,
+    WorkflowDeleteResponse,
+    WorkflowSchema,
+    WorkflowUpdateRequest,
+)
 from api.schemas.chat import (
     ChatRequest,
     ChatResponse,
@@ -19,8 +30,13 @@ from api.schemas.customers import (
     ConversationDetailSchema,
     ConversationSummarySchema,
     CustomerContextResponse,
+    CustomerCreateRequest,
+    CustomerDeleteResponse,
+    CustomerRecordCreateRequest,
     CustomerRecordSchema,
+    CustomerRecordUpdateRequest,
     CustomerSchema,
+    CustomerUpdateRequest,
     MessageSchema,
     SentimentTrajectorySchema,
 )
@@ -69,8 +85,13 @@ __all__ = [
     "ConversationDetailSchema",
     "ConversationSummarySchema",
     "CustomerContextResponse",
+    "CustomerCreateRequest",
+    "CustomerDeleteResponse",
+    "CustomerRecordCreateRequest",
     "CustomerRecordSchema",
+    "CustomerRecordUpdateRequest",
     "CustomerSchema",
+    "CustomerUpdateRequest",
     "DemoResetResponse",
     "ErrorDetail",
     "ErrorEnvelope",
@@ -82,7 +103,10 @@ __all__ = [
     "HealthResponse",
     "IntentCandidateSchema",
     "IntentResultSchema",
+    "KBDocCreateRequest",
+    "KBDocDeleteResponse",
     "KBDocSchema",
+    "KBDocUpdateRequest",
     "MessageSchema",
     "ModelStatsSchema",
     "PaginatedResponse",
@@ -100,5 +124,9 @@ __all__ = [
     "ThresholdUpdateRequest",
     "ThresholdUpdateResponse",
     "TranscriptEntrySchema",
+    "WorkflowCreateRequest",
+    "WorkflowDeleteResponse",
     "WorkflowResultSchema",
+    "WorkflowSchema",
+    "WorkflowUpdateRequest",
 ]
