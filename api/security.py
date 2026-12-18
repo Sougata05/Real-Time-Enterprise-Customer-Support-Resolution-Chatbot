@@ -42,6 +42,7 @@ ROLE_SCOPES: dict[str, frozenset[str]] = {
         {
             "chat:write",
             "customers:read",
+            "customers:write",
             "conversations:read",
             "surveys:write",
             "proactive:read",
@@ -51,6 +52,7 @@ ROLE_SCOPES: dict[str, frozenset[str]] = {
             "kb:read",
             "kb:write",
             "analytics:read",
+            "settings:read",
             "settings:write",
             "model:retrain",
             "keys:read",

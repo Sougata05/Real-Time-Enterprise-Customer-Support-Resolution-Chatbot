@@ -33,3 +33,28 @@ class DemoResetResponse(BaseModel):
 
     status: str
     customers: list[CustomerSchema]
+
+
+class SettingsResponse(BaseModel):
+    """Response payload for GET and PATCH /api/v1/settings."""
+
+    confidence_threshold: float
+    enable_demo_endpoints: bool
+    use_external_llm: bool
+    fine_tuned_model_id: str
+    currency_code: str
+    currency_symbol: str
+    updated_at: str | None = None
+
+
+class SettingsUpdateRequest(BaseModel):
+    """Request payload for PATCH /api/v1/settings."""
+
+    confidence_threshold: float | None = None
+
+    @field_validator("confidence_threshold")
+    @classmethod
+    def _validate_finite_threshold(cls, value: float | None) -> float | None:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("confidence_threshold must be a finite number")
+        return value

@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api.middleware import PayloadTooLargeError, get_request_id
+from db.database import DatabaseConflictError
 
 logger = logging.getLogger("resolveai.api")
 
@@ -20,6 +21,7 @@ _HTTP_STATUS_CODES: dict[int, str] = {
     403: "FORBIDDEN",
     404: "NOT_FOUND",
     405: "METHOD_NOT_ALLOWED",
+    409: "CONFLICT",
     413: "PAYLOAD_TOO_LARGE",
     429: "TOO_MANY_REQUESTS",
 }
@@ -86,6 +88,13 @@ class AuthorizationError(DomainError):
         super().__init__(message, status_code=403, code="FORBIDDEN", details=details)
 
 
+class DomainConflictError(DomainError):
+    """Raised when a resource state or uniqueness constraint conflicts."""
+
+    def __init__(self, message: str, *, details: Any = None) -> None:
+        super().__init__(message, status_code=409, code="CONFLICT", details=details)
+
+
 class RateLimitExceededError(DomainError):
     """Raised when a caller exceeds a configured request rate budget."""
 
@@ -144,6 +153,20 @@ def register_exception_handlers(app: FastAPI) -> None:
                 details=exc.details,
             ),
             headers=exc.headers,
+        )
+
+    @app.exception_handler(DatabaseConflictError)
+    async def handle_database_conflict(
+        request: Request, exc: DatabaseConflictError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content=build_error_payload(
+                request,
+                code="CONFLICT",
+                message=str(exc),
+                details=None,
+            ),
         )
 
     @app.exception_handler(PayloadTooLargeError)

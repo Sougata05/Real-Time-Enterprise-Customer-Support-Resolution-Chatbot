@@ -8,6 +8,7 @@ import json
 import logging
 import secrets
 import sqlite3
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -15,7 +16,12 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from config import DB_PATH
-from data.seed_data import SEED_CUSTOMERS, export_training_artifacts
+from data.seed_data import (
+    PRODUCT_DOCS,
+    RESOLUTION_WORKFLOWS,
+    SEED_CUSTOMERS,
+    export_training_artifacts,
+)
 
 
 def utc_now() -> str:
@@ -30,29 +36,85 @@ def hash_api_key(raw_key: str, pepper: str = "") -> str:
     return hashlib.sha256(encoded_key).hexdigest()
 
 
+class DatabaseConflictError(Exception):
+    """Raised when a database uniqueness or state-transition constraint is violated."""
+
+
 class SupportDatabase:
     """Thread-safe SQLite repository for the enterprise support platform."""
 
     def __init__(self, db_path: Path = DB_PATH) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._tx_local = threading.local()
         self._init_schema()
         self.seed_if_empty()
 
-    @contextmanager
-    def connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+    def _open_connection(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("PRAGMA synchronous = NORMAL")
+        return conn
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        active_conn: sqlite3.Connection | None = getattr(self._tx_local, "conn", None)
+        if active_conn is not None:
+            yield active_conn
+            return
+
+        conn = self._open_connection()
         try:
             yield conn
             conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
         finally:
             conn.close()
 
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Acquire a re-entrant BEGIN IMMEDIATE / SAVEPOINT unit-of-work transaction."""
+        depth: int = getattr(self._tx_local, "depth", 0)
+        if depth == 0:
+            conn = self._open_connection()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                self._tx_local.conn = conn
+                self._tx_local.depth = 1
+                yield conn
+                conn.commit()
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
+            finally:
+                self._tx_local.conn = None
+                self._tx_local.depth = 0
+                conn.close()
+        else:
+            conn = self._tx_local.conn
+            assert conn is not None
+            sp_name = f"sp_{depth}"
+            conn.execute(f"SAVEPOINT {sp_name}")
+            self._tx_local.depth = depth + 1
+            try:
+                yield conn
+                conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+            except Exception:
+                conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+                raise
+            finally:
+                self._tx_local.depth = depth
+
     def _init_schema(self) -> None:
         with self.connect() as conn:
-            conn.executescript(
+            conn.execute("PRAGMA journal_mode = WAL")
+            statements = (
                 """
                 CREATE TABLE IF NOT EXISTS customers (
                     customer_id TEXT PRIMARY KEY,
@@ -63,8 +125,9 @@ class SupportDatabase:
                     preferred_language TEXT NOT NULL DEFAULT 'en',
                     lifetime_value REAL NOT NULL DEFAULT 0,
                     previous_interactions_json TEXT NOT NULL DEFAULT '[]'
-                );
-
+                )
+                """,
+                """
                 CREATE TABLE IF NOT EXISTS customer_records (
                     record_id TEXT PRIMARY KEY,
                     customer_id TEXT NOT NULL,
@@ -76,8 +139,9 @@ class SupportDatabase:
                     payment_status TEXT NOT NULL DEFAULT '',
                     metadata_json TEXT NOT NULL DEFAULT '{}',
                     FOREIGN KEY (customer_id) REFERENCES customers(customer_id) ON DELETE CASCADE
-                );
-
+                )
+                """,
+                """
                 CREATE TABLE IF NOT EXISTS conversations (
                     conversation_id TEXT PRIMARY KEY,
                     customer_id TEXT NOT NULL,
@@ -92,8 +156,9 @@ class SupportDatabase:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     FOREIGN KEY (customer_id) REFERENCES customers(customer_id) ON DELETE CASCADE
-                );
-
+                )
+                """,
+                """
                 CREATE TABLE IF NOT EXISTS messages (
                     message_id TEXT PRIMARY KEY,
                     conversation_id TEXT NOT NULL,
@@ -108,8 +173,9 @@ class SupportDatabase:
                     metadata_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL,
                     FOREIGN KEY (conversation_id) REFERENCES conversations(conversation_id) ON DELETE CASCADE
-                );
-
+                )
+                """,
+                """
                 CREATE TABLE IF NOT EXISTS handoffs (
                     handoff_id TEXT PRIMARY KEY,
                     conversation_id TEXT NOT NULL,
@@ -129,8 +195,9 @@ class SupportDatabase:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     FOREIGN KEY (conversation_id) REFERENCES conversations(conversation_id) ON DELETE CASCADE
-                );
-
+                )
+                """,
+                """
                 CREATE TABLE IF NOT EXISTS proactive_alerts (
                     alert_id TEXT PRIMARY KEY,
                     customer_id TEXT NOT NULL,
@@ -143,8 +210,9 @@ class SupportDatabase:
                     status TEXT NOT NULL DEFAULT 'detected',
                     created_at TEXT NOT NULL,
                     FOREIGN KEY (customer_id) REFERENCES customers(customer_id) ON DELETE CASCADE
-                );
-
+                )
+                """,
+                """
                 CREATE TABLE IF NOT EXISTS surveys (
                     survey_id TEXT PRIMARY KEY,
                     conversation_id TEXT NOT NULL,
@@ -154,8 +222,9 @@ class SupportDatabase:
                     comment TEXT DEFAULT '',
                     created_at TEXT NOT NULL,
                     FOREIGN KEY (conversation_id) REFERENCES conversations(conversation_id) ON DELETE CASCADE
-                );
-
+                )
+                """,
+                """
                 CREATE TABLE IF NOT EXISTS feedback_records (
                     feedback_id TEXT PRIMARY KEY,
                     conversation_id TEXT NOT NULL,
@@ -165,8 +234,9 @@ class SupportDatabase:
                     csat_score INTEGER NOT NULL,
                     used_in_training INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
-                );
-
+                )
+                """,
+                """
                 CREATE TABLE IF NOT EXISTS api_keys (
                     key_id TEXT PRIMARY KEY,
                     key_prefix TEXT NOT NULL,
@@ -179,19 +249,89 @@ class SupportDatabase:
                     created_at TEXT NOT NULL,
                     last_used_at TEXT DEFAULT NULL,
                     revoked_at TEXT DEFAULT NULL
-                );
-
-                CREATE INDEX IF NOT EXISTS idx_api_keys_customer ON api_keys(customer_id);
+                )
+                """,
                 """
+                CREATE TABLE IF NOT EXISTS system_settings (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS kb_docs (
+                    doc_id TEXT PRIMARY KEY,
+                    industry TEXT NOT NULL,
+                    intent TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS workflows (
+                    intent TEXT PRIMARY KEY,
+                    workflow_id TEXT NOT NULL UNIQUE,
+                    autonomous_eligible INTEGER NOT NULL DEFAULT 1,
+                    risk_level TEXT NOT NULL DEFAULT 'low',
+                    steps_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS workflow_executions (
+                    execution_id TEXT PRIMARY KEY,
+                    conversation_id TEXT NOT NULL,
+                    intent TEXT NOT NULL,
+                    record_id TEXT NOT NULL DEFAULT '',
+                    action_taken TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(conversation_id, intent, record_id),
+                    FOREIGN KEY (conversation_id) REFERENCES conversations(conversation_id) ON DELETE CASCADE
+                )
+                """,
+                """
+                DELETE FROM surveys
+                WHERE rowid NOT IN (
+                    SELECT MIN(rowid) FROM surveys GROUP BY conversation_id
+                )
+                """,
+                "CREATE INDEX IF NOT EXISTS idx_customer_records_customer ON customer_records(customer_id)",
+                "CREATE INDEX IF NOT EXISTS idx_conversations_customer ON conversations(customer_id, updated_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_conversations_status ON conversations(status)",
+                "CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id, created_at)",
+                "CREATE INDEX IF NOT EXISTS idx_handoffs_conversation ON handoffs(conversation_id)",
+                "CREATE INDEX IF NOT EXISTS idx_handoffs_status ON handoffs(status, created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_handoffs_customer ON handoffs(customer_id)",
+                "CREATE INDEX IF NOT EXISTS idx_proactive_alerts_customer ON proactive_alerts(customer_id, created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_proactive_alerts_lookup ON proactive_alerts(customer_id, record_id, issue_type)",
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_surveys_conversation_unique ON surveys(conversation_id)",
+                "CREATE INDEX IF NOT EXISTS idx_surveys_customer ON surveys(customer_id)",
+                "CREATE INDEX IF NOT EXISTS idx_feedback_unused ON feedback_records(used_in_training, created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_feedback_conversation ON feedback_records(conversation_id)",
+                "CREATE INDEX IF NOT EXISTS idx_api_keys_customer ON api_keys(customer_id)",
+                "CREATE INDEX IF NOT EXISTS idx_kb_docs_industry ON kb_docs(industry)",
+                "CREATE INDEX IF NOT EXISTS idx_kb_docs_intent ON kb_docs(intent)",
+                "CREATE INDEX IF NOT EXISTS idx_workflow_exec_lookup ON workflow_executions(conversation_id, intent, record_id)",
             )
+            for stmt in statements:
+                conn.execute(stmt)
 
     def seed_if_empty(self) -> None:
         export_training_artifacts()
-        with self.connect() as conn:
-            row = conn.execute("SELECT COUNT(*) AS cnt FROM customers").fetchone()
-            if row and row["cnt"] > 0:
-                return
-            self._insert_seed_customers(conn)
+        with self.transaction() as conn:
+            cust_cnt = conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
+            if cust_cnt == 0:
+                self._insert_seed_customers(conn)
+            kb_cnt = conn.execute("SELECT COUNT(*) FROM kb_docs").fetchone()[0]
+            if kb_cnt == 0:
+                self._insert_seed_kb_docs(conn)
+            wf_cnt = conn.execute("SELECT COUNT(*) FROM workflows").fetchone()[0]
+            if wf_cnt == 0:
+                self._insert_seed_workflows(conn)
 
     def _insert_seed_customers(self, conn: sqlite3.Connection) -> None:
         for cust in SEED_CUSTOMERS:
@@ -234,25 +374,82 @@ class SupportDatabase:
                     ),
                 )
 
-    def reset_demo_data(self) -> None:
-        """Clear runtime conversations/alerts/handoffs/surveys and re-seed initial customers."""
-        export_training_artifacts()
-        with self.connect() as conn:
-            conn.executescript(
+    def _insert_seed_kb_docs(self, conn: sqlite3.Connection) -> None:
+        now = utc_now()
+        for doc in PRODUCT_DOCS:
+            conn.execute(
                 """
-                DELETE FROM feedback_records;
-                DELETE FROM surveys;
-                DELETE FROM proactive_alerts;
-                DELETE FROM handoffs;
-                DELETE FROM messages;
-                DELETE FROM conversations;
-                DELETE FROM customer_records;
-                DELETE FROM customers;
-                """
+                INSERT INTO kb_docs (
+                    doc_id, industry, intent, title, content, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    doc["doc_id"],
+                    doc["industry"],
+                    doc["intent"],
+                    doc["title"],
+                    doc["content"],
+                    now,
+                    now,
+                ),
             )
+
+    def _insert_seed_workflows(self, conn: sqlite3.Connection) -> None:
+        now = utc_now()
+        for intent, wf in RESOLUTION_WORKFLOWS.items():
+            conn.execute(
+                """
+                INSERT INTO workflows (
+                    intent, workflow_id, autonomous_eligible, risk_level,
+                    steps_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    intent,
+                    wf["workflow_id"],
+                    int(bool(wf.get("autonomous_eligible", True))),
+                    wf.get("risk_level", "low"),
+                    json.dumps(wf.get("steps", [])),
+                    now,
+                    now,
+                ),
+            )
+
+    def reset_demo_data(self) -> None:
+        """Clear runtime conversations/alerts/handoffs/surveys and re-seed initial data."""
+        export_training_artifacts()
+        with self.transaction() as conn:
+            for table in (
+                "workflow_executions",
+                "feedback_records",
+                "surveys",
+                "proactive_alerts",
+                "handoffs",
+                "messages",
+                "conversations",
+                "customer_records",
+                "customers",
+                "kb_docs",
+                "workflows",
+            ):
+                conn.execute(f"DELETE FROM {table}")
             self._insert_seed_customers(conn)
+            self._insert_seed_kb_docs(conn)
+            self._insert_seed_workflows(conn)
 
     # --- Customers & Records ---
+    def _hydrate_record(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "record_id": row["record_id"],
+            "record_type": row["record_type"],
+            "title": row["title"],
+            "amount": row["amount"],
+            "status": row["status"],
+            "eta": row["eta"],
+            "payment_status": row["payment_status"],
+            "metadata": json.loads(row["metadata_json"]),
+        }
+
     def list_customers(self) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute("SELECT * FROM customers ORDER BY customer_id").fetchall()
@@ -281,20 +478,231 @@ class SupportDatabase:
             "preferred_language": row["preferred_language"],
             "lifetime_value": row["lifetime_value"],
             "previous_interactions": json.loads(row["previous_interactions_json"]),
-            "records": [
-                {
-                    "record_id": rec["record_id"],
-                    "record_type": rec["record_type"],
-                    "title": rec["title"],
-                    "amount": rec["amount"],
-                    "status": rec["status"],
-                    "eta": rec["eta"],
-                    "payment_status": rec["payment_status"],
-                    "metadata": json.loads(rec["metadata_json"]),
-                }
-                for rec in records
-            ],
+            "records": [self._hydrate_record(rec) for rec in records],
         }
+
+    def create_customer(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Create a customer profile and optional initial operational records atomically."""
+        customer_id = payload["customer_id"]
+        with self.transaction() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO customers (
+                        customer_id, name, email, industry, tier, preferred_language,
+                        lifetime_value, previous_interactions_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        customer_id,
+                        payload["name"],
+                        payload["email"],
+                        payload["industry"],
+                        payload["tier"],
+                        payload.get("preferred_language", "en"),
+                        float(payload.get("lifetime_value", 0.0)),
+                        json.dumps(payload.get("previous_interactions", [])),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DatabaseConflictError(
+                    f"Customer {customer_id} already exists"
+                ) from exc
+
+            for rec in payload.get("records", []):
+                record_id = rec["record_id"]
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO customer_records (
+                            record_id, customer_id, record_type, title, amount,
+                            status, eta, payment_status, metadata_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            record_id,
+                            customer_id,
+                            rec["record_type"],
+                            rec["title"],
+                            float(rec.get("amount", 0.0)),
+                            rec["status"],
+                            rec.get("eta", ""),
+                            rec.get("payment_status", ""),
+                            json.dumps(rec.get("metadata", {})),
+                        ),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise DatabaseConflictError(
+                        f"Record {record_id} already exists"
+                    ) from exc
+
+        return self.get_customer(customer_id)  # type: ignore[return-value]
+
+    def update_customer(self, customer_id: str, **updates: Any) -> dict[str, Any] | None:
+        """Partially update allowlisted customer profile fields."""
+        with self.connect() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM customers WHERE customer_id = ?", (customer_id,)
+            ).fetchone()
+            if not exists:
+                return None
+
+            fields: list[str] = []
+            values: list[Any] = []
+            for column in ("name", "email", "industry", "tier", "preferred_language"):
+                if column in updates and updates[column] is not None:
+                    fields.append(f"{column} = ?")
+                    values.append(updates[column])
+            if "lifetime_value" in updates and updates["lifetime_value"] is not None:
+                fields.append("lifetime_value = ?")
+                values.append(float(updates["lifetime_value"]))
+            if (
+                "previous_interactions" in updates
+                and updates["previous_interactions"] is not None
+            ):
+                fields.append("previous_interactions_json = ?")
+                values.append(json.dumps(updates["previous_interactions"]))
+
+            if fields:
+                values.append(customer_id)
+                conn.execute(
+                    f"UPDATE customers SET {', '.join(fields)} WHERE customer_id = ?",
+                    tuple(values),
+                )
+        return self.get_customer(customer_id)
+
+    def delete_customer(self, customer_id: str) -> bool:
+        """Delete a customer atomically, cleaning up unlinked records and revoking customer keys."""
+        with self.transaction() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM customers WHERE customer_id = ?", (customer_id,)
+            ).fetchone()
+            if not exists:
+                return False
+
+            conn.execute(
+                """
+                DELETE FROM feedback_records
+                WHERE conversation_id IN (
+                    SELECT conversation_id FROM conversations WHERE customer_id = ?
+                )
+                """,
+                (customer_id,),
+            )
+            conn.execute(
+                """
+                DELETE FROM workflow_executions
+                WHERE conversation_id IN (
+                    SELECT conversation_id FROM conversations WHERE customer_id = ?
+                )
+                """,
+                (customer_id,),
+            )
+            conn.execute(
+                """
+                UPDATE api_keys
+                SET is_active = 0, revoked_at = COALESCE(revoked_at, ?)
+                WHERE customer_id = ?
+                """,
+                (utc_now(), customer_id),
+            )
+            conn.execute("DELETE FROM customers WHERE customer_id = ?", (customer_id,))
+            return True
+
+    def list_customer_records(self, customer_id: str) -> list[dict[str, Any]] | None:
+        """List operational records for a customer, or None if the customer does not exist."""
+        with self.connect() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM customers WHERE customer_id = ?", (customer_id,)
+            ).fetchone()
+            if not exists:
+                return None
+            rows = conn.execute(
+                "SELECT * FROM customer_records WHERE customer_id = ? ORDER BY record_id DESC",
+                (customer_id,),
+            ).fetchall()
+            return [self._hydrate_record(r) for r in rows]
+
+    def get_customer_record(
+        self, customer_id: str, record_id: str
+    ) -> dict[str, Any] | None:
+        """Fetch a single customer operational record by customer_id and record_id."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM customer_records WHERE customer_id = ? AND record_id = ?",
+                (customer_id, record_id),
+            ).fetchone()
+            return self._hydrate_record(row) if row else None
+
+    def create_customer_record(
+        self, customer_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Create an operational record for an existing customer."""
+        record_id = payload["record_id"]
+        with self.transaction() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM customers WHERE customer_id = ?", (customer_id,)
+            ).fetchone()
+            if not exists:
+                return None
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO customer_records (
+                        record_id, customer_id, record_type, title, amount,
+                        status, eta, payment_status, metadata_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        record_id,
+                        customer_id,
+                        payload["record_type"],
+                        payload["title"],
+                        float(payload.get("amount", 0.0)),
+                        payload["status"],
+                        payload.get("eta", ""),
+                        payload.get("payment_status", ""),
+                        json.dumps(payload.get("metadata", {})),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DatabaseConflictError(
+                    f"Record {record_id} already exists"
+                ) from exc
+        return self.get_customer_record(customer_id, record_id)
+
+    def update_customer_record(
+        self, customer_id: str, record_id: str, **updates: Any
+    ) -> dict[str, Any] | None:
+        """Partially update allowlisted operational fields on a customer record."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM customer_records WHERE customer_id = ? AND record_id = ?",
+                (customer_id, record_id),
+            ).fetchone()
+            if not row:
+                return None
+
+            fields: list[str] = []
+            values: list[Any] = []
+            for column in ("record_type", "title", "status", "eta", "payment_status"):
+                if column in updates and updates[column] is not None:
+                    fields.append(f"{column} = ?")
+                    values.append(updates[column])
+            if "amount" in updates and updates["amount"] is not None:
+                fields.append("amount = ?")
+                values.append(float(updates["amount"]))
+            if "metadata" in updates and updates["metadata"] is not None:
+                fields.append("metadata_json = ?")
+                values.append(json.dumps(updates["metadata"]))
+
+            if fields:
+                values.extend([customer_id, record_id])
+                conn.execute(
+                    f"UPDATE customer_records SET {', '.join(fields)} WHERE customer_id = ? AND record_id = ?",
+                    tuple(values),
+                )
+        return self.get_customer_record(customer_id, record_id)
 
     def update_record_status(
         self,
@@ -656,15 +1064,20 @@ class SupportDatabase:
         sid = f"SRV-{uuid.uuid4().hex[:8].upper()}"
         now = utc_now()
         with self.connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO surveys (
-                    survey_id, conversation_id, customer_id, csat_score,
-                    resolved_confirmed, comment, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (sid, conversation_id, customer_id, csat_score, int(resolved_confirmed), comment, now),
-            )
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO surveys (
+                        survey_id, conversation_id, customer_id, csat_score,
+                        resolved_confirmed, comment, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (sid, conversation_id, customer_id, csat_score, int(resolved_confirmed), comment, now),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DatabaseConflictError(
+                    f"Survey already submitted for conversation {conversation_id}"
+                ) from exc
             row = conn.execute("SELECT * FROM surveys WHERE survey_id = ?", (sid,)).fetchone()
             res = dict(row)
             res["resolved_confirmed"] = bool(res["resolved_confirmed"])
@@ -936,3 +1349,308 @@ class SupportDatabase:
                 )
 
         return seeded
+
+    # --- System Settings ---
+    def get_setting(self, key: str, default: Any = None) -> Any:
+        """Fetch a persisted setting value decoded from JSON, or default when absent."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM system_settings WHERE key = ?",
+                (key,),
+            ).fetchone()
+            if not row:
+                return default
+            return json.loads(row["value_json"])
+
+    def get_setting_record(self, key: str) -> dict[str, Any] | None:
+        """Fetch a persisted setting entry including its updated_at timestamp."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT key, value_json, updated_at FROM system_settings WHERE key = ?",
+                (key,),
+            ).fetchone()
+            if not row:
+                return None
+            return {
+                "key": row["key"],
+                "value": json.loads(row["value_json"]),
+                "updated_at": row["updated_at"],
+            }
+
+    def set_setting(self, key: str, value: Any) -> dict[str, Any]:
+        """Upsert a persisted setting value encoded as JSON."""
+        now = utc_now()
+        value_json = json.dumps(value)
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO system_settings (key, value_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json = excluded.value_json,
+                    updated_at = excluded.updated_at
+                """,
+                (key, value_json, now),
+            )
+        return {"key": key, "value": value, "updated_at": now}
+
+    def list_settings(self) -> dict[str, Any]:
+        """Return all persisted system settings decoded from JSON."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT key, value_json FROM system_settings ORDER BY key"
+            ).fetchall()
+            return {row["key"]: json.loads(row["value_json"]) for row in rows}
+
+    # --- Knowledge Base & Workflows ---
+    def list_kb_docs(self, industry: str | None = None) -> list[dict[str, Any]]:
+        """List knowledge base documents optionally filtered by industry."""
+        with self.connect() as conn:
+            if industry:
+                rows = conn.execute(
+                    "SELECT * FROM kb_docs WHERE industry = ? ORDER BY doc_id",
+                    (industry,),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM kb_docs ORDER BY doc_id").fetchall()
+            return [dict(r) for r in rows]
+
+    def get_kb_doc(self, doc_id: str) -> dict[str, Any] | None:
+        """Fetch a single knowledge base document by doc_id."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM kb_docs WHERE doc_id = ?", (doc_id,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def create_kb_doc(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Create a new knowledge base document."""
+        doc_id = payload["doc_id"]
+        now = utc_now()
+        with self.connect() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO kb_docs (
+                        doc_id, industry, intent, title, content, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        doc_id,
+                        payload["industry"],
+                        payload["intent"],
+                        payload["title"],
+                        payload["content"],
+                        now,
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DatabaseConflictError(
+                    f"KB document {doc_id} already exists"
+                ) from exc
+        return self.get_kb_doc(doc_id)  # type: ignore[return-value]
+
+    def update_kb_doc(self, doc_id: str, **updates: Any) -> dict[str, Any] | None:
+        """Update allowlisted fields on a knowledge base document."""
+        with self.connect() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM kb_docs WHERE doc_id = ?", (doc_id,)
+            ).fetchone()
+            if not exists:
+                return None
+
+            fields: list[str] = []
+            values: list[Any] = []
+            for column in ("industry", "intent", "title", "content"):
+                if column in updates and updates[column] is not None:
+                    fields.append(f"{column} = ?")
+                    values.append(updates[column])
+            fields.append("updated_at = ?")
+            values.append(
+                updates["updated_at"]
+                if updates.get("updated_at") is not None
+                else utc_now()
+            )
+            values.append(doc_id)
+            conn.execute(
+                f"UPDATE kb_docs SET {', '.join(fields)} WHERE doc_id = ?",
+                tuple(values),
+            )
+        return self.get_kb_doc(doc_id)
+
+    def delete_kb_doc(self, doc_id: str) -> bool:
+        """Delete a knowledge base document by doc_id."""
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM kb_docs WHERE doc_id = ?", (doc_id,))
+            return cur.rowcount > 0
+
+    def _hydrate_workflow(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "intent": row["intent"],
+            "workflow_id": row["workflow_id"],
+            "autonomous_eligible": bool(row["autonomous_eligible"]),
+            "risk_level": row["risk_level"],
+            "steps": json.loads(row["steps_json"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def list_workflows(self) -> list[dict[str, Any]]:
+        """List all resolution workflows ordered by intent."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM workflows ORDER BY intent").fetchall()
+            return [self._hydrate_workflow(r) for r in rows]
+
+    def get_workflow(self, intent: str) -> dict[str, Any] | None:
+        """Fetch a single resolution workflow by intent."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM workflows WHERE intent = ?", (intent,)
+            ).fetchone()
+            return self._hydrate_workflow(row) if row else None
+
+    def get_workflows_map(self) -> dict[str, dict[str, Any]]:
+        """Return all workflows indexed by intent."""
+        return {wf["intent"]: wf for wf in self.list_workflows()}
+
+    def create_workflow(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Create a new resolution workflow keyed by intent."""
+        intent = payload["intent"]
+        workflow_id = payload["workflow_id"]
+        now = utc_now()
+        with self.connect() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO workflows (
+                        intent, workflow_id, autonomous_eligible, risk_level,
+                        steps_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        intent,
+                        workflow_id,
+                        int(bool(payload.get("autonomous_eligible", True))),
+                        payload.get("risk_level", "low"),
+                        json.dumps(payload.get("steps", [])),
+                        now,
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DatabaseConflictError(
+                    f"Workflow with intent '{intent}' or workflow_id '{workflow_id}' already exists"
+                ) from exc
+        return self.get_workflow(intent)  # type: ignore[return-value]
+
+    def update_workflow(self, intent: str, **updates: Any) -> dict[str, Any] | None:
+        """Update allowlisted fields on a resolution workflow."""
+        with self.connect() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM workflows WHERE intent = ?", (intent,)
+            ).fetchone()
+            if not exists:
+                return None
+
+            fields: list[str] = []
+            values: list[Any] = []
+            for column in ("workflow_id", "risk_level"):
+                if column in updates and updates[column] is not None:
+                    fields.append(f"{column} = ?")
+                    values.append(updates[column])
+            if (
+                "autonomous_eligible" in updates
+                and updates["autonomous_eligible"] is not None
+            ):
+                fields.append("autonomous_eligible = ?")
+                values.append(int(bool(updates["autonomous_eligible"])))
+            if "steps" in updates and updates["steps"] is not None:
+                fields.append("steps_json = ?")
+                values.append(json.dumps(updates["steps"]))
+            fields.append("updated_at = ?")
+            values.append(
+                updates["updated_at"]
+                if updates.get("updated_at") is not None
+                else utc_now()
+            )
+            values.append(intent)
+            try:
+                conn.execute(
+                    f"UPDATE workflows SET {', '.join(fields)} WHERE intent = ?",
+                    tuple(values),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DatabaseConflictError(
+                    f"Workflow with workflow_id '{updates.get('workflow_id')}' already exists"
+                ) from exc
+        return self.get_workflow(intent)
+
+    def delete_workflow(self, intent: str) -> bool:
+        """Delete a resolution workflow by intent."""
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM workflows WHERE intent = ?", (intent,))
+            return cur.rowcount > 0
+
+    def get_workflow_execution(
+        self, conversation_id: str, intent: str, record_id: str = ""
+    ) -> dict[str, Any] | None:
+        """Fetch an existing idempotent workflow execution record."""
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM workflow_executions
+                WHERE conversation_id = ? AND intent = ? AND record_id = ?
+                """,
+                (conversation_id, intent, record_id),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def record_workflow_execution(
+        self,
+        *,
+        conversation_id: str,
+        intent: str,
+        record_id: str,
+        action_taken: str,
+        summary: str,
+    ) -> dict[str, Any]:
+        """Persist a workflow execution record idempotently keyed by (conversation_id, intent, record_id)."""
+        exid = f"WFEX-{uuid.uuid4().hex[:8].upper()}"
+        now = utc_now()
+        with self.connect() as conn:
+            existing = conn.execute(
+                """
+                SELECT * FROM workflow_executions
+                WHERE conversation_id = ? AND intent = ? AND record_id = ?
+                """,
+                (conversation_id, intent, record_id),
+            ).fetchone()
+            if existing:
+                return dict(existing)
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO workflow_executions (
+                        execution_id, conversation_id, intent, record_id,
+                        action_taken, summary, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (exid, conversation_id, intent, record_id, action_taken, summary, now),
+                )
+            except sqlite3.IntegrityError:
+                row = conn.execute(
+                    """
+                    SELECT * FROM workflow_executions
+                    WHERE conversation_id = ? AND intent = ? AND record_id = ?
+                    """,
+                    (conversation_id, intent, record_id),
+                ).fetchone()
+                if row:
+                    return dict(row)
+                raise
+            row = conn.execute(
+                "SELECT * FROM workflow_executions WHERE execution_id = ?", (exid,)
+            ).fetchone()
+            assert row is not None
+            return dict(row)

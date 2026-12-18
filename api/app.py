@@ -55,6 +55,17 @@ def create_app(
     )
 
     db = SupportDatabase(Path(db_path)) if db_path else SupportDatabase()
+    persisted_threshold = db.get_setting("confidence_threshold")
+    if confidence_threshold is not None:
+        effective_threshold = float(confidence_threshold)
+        if persisted_threshold is None:
+            db.set_setting("confidence_threshold", effective_threshold)
+    elif persisted_threshold is not None:
+        effective_threshold = float(persisted_threshold)
+    else:
+        effective_threshold = SETTINGS.confidence_threshold
+        db.set_setting("confidence_threshold", effective_threshold)
+
     db.ensure_bootstrap_keys(
         pepper=SETTINGS.api_key_pepper,
         admin_key=SETTINGS.bootstrap_admin_api_key,
@@ -66,7 +77,7 @@ def create_app(
     orchestrator = ChatbotOrchestrator(
         db=db,
         intent_classifier=intent_clf,
-        confidence_threshold=confidence_threshold,
+        confidence_threshold=effective_threshold,
     )
     proactive_engine = ProactiveOutreachEngine(db=db)
     handoff_service = HandoffService(db=db)

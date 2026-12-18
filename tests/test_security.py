@@ -249,6 +249,11 @@ class SecurityHardeningTests(unittest.TestCase):
     # --- SEC-02: Full 20-Route RBAC Matrix ---
     def test_sec02_full_20_route_rbac_matrix(self) -> None:
         cust101_conv = self._create_conversation("CUST-101", "wer my pakage order 1002 not came yet")
+        survey_convs = {
+            "customer": cust101_conv,
+            "agent": self._create_conversation("CUST-101", "order 1002 update please"),
+            "admin": self._create_conversation("CUST-101", "order 1002 tracking check"),
+        }
         _, handoff_id = self._create_handoff("CUST-301")
         disposable_1 = self.db.create_api_key(
             name="disposable-1", role="agent", pepper=SETTINGS.api_key_pepper
@@ -296,10 +301,15 @@ class SecurityHardeningTests(unittest.TestCase):
 
         for method, path, payload, expected in route_cases:
             for idx, (role_name, key) in enumerate(role_keys):
+                req_payload = (
+                    {**payload, "conversation_id": survey_convs[role_name]}
+                    if path == "/api/v1/surveys" and isinstance(payload, dict)
+                    else payload
+                )
                 resp = (
                     self.client.get(path, headers=self._headers(key))
                     if method == "GET"
-                    else self.client.post(path, headers=self._headers(key), json=payload)
+                    else self.client.post(path, headers=self._headers(key), json=req_payload)
                 )
                 self.assertEqual(
                     resp.status_code,

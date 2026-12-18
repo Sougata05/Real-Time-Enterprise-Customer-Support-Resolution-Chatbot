@@ -13,7 +13,13 @@ from api.schemas.common import PaginatedResponse, PaginationParams
 from api.schemas.customers import (
     ConversationContextResponse,
     CustomerContextResponse,
+    CustomerCreateRequest,
+    CustomerDeleteResponse,
+    CustomerRecordCreateRequest,
+    CustomerRecordSchema,
+    CustomerRecordUpdateRequest,
     CustomerSchema,
+    CustomerUpdateRequest,
 )
 from api.security import Principal, assert_customer_access, require_scope
 from db.database import SupportDatabase
@@ -42,6 +48,17 @@ def list_customers(
     }
 
 
+@router.post("/customers", status_code=201, response_model=CustomerSchema)
+def create_customer(
+    payload: CustomerCreateRequest,
+    _principal: Principal = Security(require_scope("customers:write")),
+    _rate_limit: None = Depends(rate_limit("default")),
+    db: SupportDatabase = Depends(get_db),
+) -> dict[str, Any]:
+    """Create a new customer profile and optional initial operational records."""
+    return db.create_customer(payload.model_dump())
+
+
 @router.get("/customers/{customer_id}", response_model=CustomerContextResponse)
 def get_customer_context(
     customer_id: str,
@@ -59,6 +76,101 @@ def get_customer_context(
         "conversations": db.list_conversations(customer_id),
         "proactive_alerts": db.list_proactive_alerts(customer_id),
     }
+
+
+@router.patch("/customers/{customer_id}", response_model=CustomerSchema)
+def update_customer(
+    customer_id: str,
+    payload: CustomerUpdateRequest,
+    _principal: Principal = Security(require_scope("customers:write")),
+    _rate_limit: None = Depends(rate_limit("default")),
+    db: SupportDatabase = Depends(get_db),
+) -> dict[str, Any]:
+    """Partially update a customer profile."""
+    updated = db.update_customer(customer_id, **payload.model_dump(exclude_none=True))
+    if not updated:
+        raise EntityNotFoundError(f"Customer {customer_id} not found")
+    return updated
+
+
+@router.delete("/customers/{customer_id}", response_model=CustomerDeleteResponse)
+def delete_customer(
+    customer_id: str,
+    _principal: Principal = Security(require_scope("customers:write")),
+    _rate_limit: None = Depends(rate_limit("default")),
+    db: SupportDatabase = Depends(get_db),
+) -> dict[str, Any]:
+    """Delete a customer, cascade dependent data, and revoke customer-scoped API keys."""
+    if not db.delete_customer(customer_id):
+        raise EntityNotFoundError(f"Customer {customer_id} not found")
+    return {"deleted": True, "customer_id": customer_id}
+
+
+@router.get(
+    "/customers/{customer_id}/records",
+    response_model=PaginatedResponse[CustomerRecordSchema],
+)
+def list_customer_records(
+    customer_id: str,
+    pagination: PaginationParams = Depends(),
+    principal: Principal = Security(require_scope("customers:read")),
+    _rate_limit: None = Depends(rate_limit("default")),
+    db: SupportDatabase = Depends(get_db),
+) -> dict[str, Any]:
+    """Return paginated operational records for a customer."""
+    assert_customer_access(principal, customer_id)
+    records = db.list_customer_records(customer_id)
+    if records is None:
+        raise EntityNotFoundError(f"Customer {customer_id} not found")
+    items = records[pagination.offset : pagination.offset + pagination.limit]
+    return {
+        "items": items,
+        "total": len(records),
+        "limit": pagination.limit,
+        "offset": pagination.offset,
+    }
+
+
+@router.post(
+    "/customers/{customer_id}/records",
+    status_code=201,
+    response_model=CustomerRecordSchema,
+)
+def create_customer_record(
+    customer_id: str,
+    payload: CustomerRecordCreateRequest,
+    _principal: Principal = Security(require_scope("customers:write")),
+    _rate_limit: None = Depends(rate_limit("default")),
+    db: SupportDatabase = Depends(get_db),
+) -> dict[str, Any]:
+    """Create a new operational record under an existing customer."""
+    created = db.create_customer_record(customer_id, payload.model_dump())
+    if created is None:
+        raise EntityNotFoundError(f"Customer {customer_id} not found")
+    return created
+
+
+@router.patch(
+    "/customers/{customer_id}/records/{record_id}",
+    response_model=CustomerRecordSchema,
+)
+def update_customer_record(
+    customer_id: str,
+    record_id: str,
+    payload: CustomerRecordUpdateRequest,
+    _principal: Principal = Security(require_scope("customers:write")),
+    _rate_limit: None = Depends(rate_limit("default")),
+    db: SupportDatabase = Depends(get_db),
+) -> dict[str, Any]:
+    """Partially update an operational record belonging to a customer."""
+    updated = db.update_customer_record(
+        customer_id, record_id, **payload.model_dump(exclude_none=True)
+    )
+    if updated is None:
+        raise EntityNotFoundError(
+            f"Record {record_id} for customer {customer_id} not found"
+        )
+    return updated
 
 
 @router.get("/conversations/{conversation_id}", response_model=ConversationContextResponse)
