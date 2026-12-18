@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -32,8 +33,15 @@ class ConfidenceAssessment:
 class ResolutionConfidenceScorer:
     """Computes calibrated resolution confidence and triggers human handoff below threshold."""
 
-    def __init__(self, threshold: float | None = None) -> None:
+    def __init__(
+        self,
+        threshold: float | None = None,
+        workflow_lookup: Callable[[str], dict[str, Any] | None] | None = None,
+    ) -> None:
         self.threshold = threshold if threshold is not None else SETTINGS.confidence_threshold
+        self._workflow_lookup = workflow_lookup or (
+            lambda intent: RESOLUTION_WORKFLOWS.get(intent)
+        )
 
     def score(
         self,
@@ -57,7 +65,7 @@ class ResolutionConfidenceScorer:
             intent_certainty = min(intent_certainty, 0.35)
 
         rag_score = float(rag_docs[0]["similarity"]) if rag_docs else 0.0
-        workflow = RESOLUTION_WORKFLOWS.get(intent, {})
+        workflow = self._workflow_lookup(intent) or {}
         autonomous_eligible = bool(workflow.get("autonomous_eligible", False))
         risk_level = workflow.get("risk_level", "high")
 

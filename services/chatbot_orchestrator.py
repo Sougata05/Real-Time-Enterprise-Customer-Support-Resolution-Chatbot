@@ -27,8 +27,14 @@ class ChatbotOrchestrator:
     ) -> None:
         self.db = db
         self.intent_classifier = intent_classifier or IntentClassifier()
-        self.rag = KnowledgeRetriever()
-        self.scorer = ResolutionConfidenceScorer(threshold=confidence_threshold)
+        self.rag = KnowledgeRetriever(
+            docs=self.db.list_kb_docs(),
+            workflows=self.db.get_workflows_map(),
+        )
+        self.scorer = ResolutionConfidenceScorer(
+            threshold=confidence_threshold,
+            workflow_lookup=self.db.get_workflow,
+        )
         self.adapter = ResponseAdapter()
         self.workflows = WorkflowEngine(db)
         self.handoffs = HandoffService(db)
