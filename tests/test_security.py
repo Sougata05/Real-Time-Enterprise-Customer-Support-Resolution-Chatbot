@@ -364,6 +364,118 @@ class SecurityHardeningTests(unittest.TestCase):
             200,
         )
 
+    def test_sec02_phase3_crud_and_settings_rbac_matrix(self) -> None:
+        role_keys = [
+            ("customer", self.cust101_key),
+            ("agent", self.agent_key),
+            ("admin", self.admin_key),
+        ]
+
+        def _call(
+            method: str, path: str, key: str, payload: dict[str, Any] | None = None
+        ) -> Any:
+            return self.client.request(
+                method,
+                path,
+                headers=self._headers(key),
+                json=payload,
+            )
+
+        # Cross-customer vs own GET /customers/{id}/records
+        self.assertEqual(
+            _call("GET", "/api/v1/customers/CUST-101/records", self.cust101_key).status_code,
+            200,
+        )
+        cross_records = _call("GET", "/api/v1/customers/CUST-201/records", self.cust101_key)
+        self.assertEqual(cross_records.status_code, 403)
+        self.assertEqual(cross_records.json()["error"]["code"], "FORBIDDEN")
+
+        new_customer = {
+            "customer_id": "CUST-RBAC-99",
+            "name": "Rohan Kapoor",
+            "email": "rohan.kapoor@example.in",
+            "industry": "ecommerce",
+            "tier": "Standard",
+            "preferred_language": "en",
+            "lifetime_value": 12000.0,
+        }
+        new_record = {
+            "record_id": "ORD-RBAC-1",
+            "record_type": "order",
+            "title": "Mechanical Keyboard",
+            "amount": 4500.0,
+            "status": "DELIVERED",
+        }
+        new_doc = {
+            "doc_id": "DOC-RBAC-1",
+            "industry": "ecommerce",
+            "intent": "order_tracking_delay",
+            "title": "RBAC Test Policy",
+            "content": "Policy details for RBAC verification.",
+        }
+        new_workflow = {
+            "intent": "rbac_test_intent",
+            "workflow_id": "WF-RBAC-01",
+            "autonomous_eligible": True,
+            "risk_level": "low",
+            "steps": ["Verify", "Respond"],
+        }
+
+        # (method, path, payload, (customer_code, agent_code, admin_code))
+        cases: list[tuple[str, str, dict[str, Any] | None, tuple[int, int, int]]] = [
+            ("POST", "/api/v1/customers", new_customer, (403, 403, 201)),
+            ("PATCH", "/api/v1/customers/CUST-RBAC-99", {"tier": "Plus"}, (403, 403, 200)),
+            ("POST", "/api/v1/customers/CUST-RBAC-99/records", new_record, (403, 403, 201)),
+            (
+                "PATCH",
+                "/api/v1/customers/CUST-RBAC-99/records/ORD-RBAC-1",
+                {"status": "RETURN_REQUESTED"},
+                (403, 403, 200),
+            ),
+            ("DELETE", "/api/v1/customers/CUST-RBAC-99", None, (403, 403, 200)),
+            ("POST", "/api/v1/kb/docs", new_doc, (403, 403, 201)),
+            (
+                "PUT",
+                "/api/v1/kb/docs/DOC-RBAC-1",
+                {
+                    "industry": "ecommerce",
+                    "intent": "order_tracking_delay",
+                    "title": "RBAC Test Policy Updated",
+                    "content": "Updated policy content.",
+                },
+                (403, 403, 200),
+            ),
+            ("DELETE", "/api/v1/kb/docs/DOC-RBAC-1", None, (403, 403, 200)),
+            ("GET", "/api/v1/workflows", None, (403, 200, 200)),
+            ("GET", "/api/v1/workflows/order_tracking_delay", None, (403, 200, 200)),
+            ("POST", "/api/v1/workflows", new_workflow, (403, 403, 201)),
+            (
+                "PUT",
+                "/api/v1/workflows/rbac_test_intent",
+                {
+                    "workflow_id": "WF-RBAC-01",
+                    "autonomous_eligible": False,
+                    "risk_level": "medium",
+                    "steps": ["Escalate"],
+                },
+                (403, 403, 200),
+            ),
+            ("DELETE", "/api/v1/workflows/rbac_test_intent", None, (403, 403, 200)),
+            ("GET", "/api/v1/settings", None, (403, 403, 200)),
+            ("PATCH", "/api/v1/settings", {"confidence_threshold": 0.68}, (403, 403, 200)),
+        ]
+
+        for method, path, payload, expected in cases:
+            for idx, (role_name, key) in enumerate(role_keys):
+                resp = _call(method, path, key, payload)
+                self.assertEqual(
+                    resp.status_code,
+                    expected[idx],
+                    f"Phase 3 RBAC mismatch for role={role_name} on {method} {path}: {resp.text}",
+                )
+                if expected[idx] == 403:
+                    self.assertEqual(resp.json()["error"]["code"], "FORBIDDEN")
+
     # --- SEC-03: Cross-Customer IDOR & Stream Filtering ---
     def test_sec03_cross_customer_idor_protection(self) -> None:
         cust101_conv = self._create_conversation("CUST-101", "where is order 1002?")

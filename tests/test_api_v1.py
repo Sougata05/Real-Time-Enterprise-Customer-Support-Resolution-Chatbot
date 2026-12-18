@@ -59,6 +59,8 @@ class FastAPIV1ContractTests(unittest.TestCase):
             "/api/v1/chat",
             "/api/v1/customers",
             "/api/v1/customers/{customer_id}",
+            "/api/v1/customers/{customer_id}/records",
+            "/api/v1/customers/{customer_id}/records/{record_id}",
             "/api/v1/conversations/{conversation_id}",
             "/api/v1/handoffs",
             "/api/v1/handoffs/{handoff_id}/claim",
@@ -69,6 +71,10 @@ class FastAPIV1ContractTests(unittest.TestCase):
             "/api/v1/model/retrain",
             "/api/v1/analytics",
             "/api/v1/kb/docs",
+            "/api/v1/kb/docs/{doc_id}",
+            "/api/v1/workflows",
+            "/api/v1/workflows/{intent}",
+            "/api/v1/settings",
             "/api/v1/settings/threshold",
             "/api/v1/demo/reset",
             "/api/v1/stream",
@@ -77,6 +83,15 @@ class FastAPIV1ContractTests(unittest.TestCase):
         ]
         for path in expected_paths:
             self.assertIn(path, paths)
+
+        for conflict_path, conflict_method in (
+            ("/api/v1/customers", "post"),
+            ("/api/v1/surveys", "post"),
+            ("/api/v1/handoffs/{handoff_id}/claim", "post"),
+        ):
+            responses = paths[conflict_path][conflict_method]["responses"]
+            self.assertIn("409", responses)
+            self.assertIn("ErrorEnvelope", json.dumps(responses["409"]))
 
         schemas = spec["components"]["schemas"]
         self.assertIn("ChatResponse", schemas)
