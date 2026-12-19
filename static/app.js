@@ -1,3 +1,5 @@
+const API_KEY_STORAGE = "resolveai-api-key";
+
 const state = {
   customers: [],
   activeCustomerId: null,
@@ -9,13 +11,63 @@ const state = {
   isSending: false,
 };
 
+let sseController = null;
+let sseReconnectTimer = null;
+
+function getApiKey() {
+  return (localStorage.getItem(API_KEY_STORAGE) || "").trim();
+}
+
+function setApiKey(key) {
+  const trimmed = String(key || "").trim();
+  if (trimmed) {
+    localStorage.setItem(API_KEY_STORAGE, trimmed);
+  } else {
+    localStorage.removeItem(API_KEY_STORAGE);
+  }
+  syncApiKeyInput();
+}
+
+function clearApiKey() {
+  localStorage.removeItem(API_KEY_STORAGE);
+  syncApiKeyInput();
+}
+
+function syncApiKeyInput() {
+  const input = document.getElementById("apiKeyInput");
+  if (input) input.value = getApiKey();
+}
+
 async function api(url, options = {}) {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "API request failed");
+  const { skipAuth = false, headers: customHeaders = {}, ...fetchOptions } = options;
+  const apiKey = skipAuth ? "" : getApiKey();
+  const headers = {
+    "Content-Type": "application/json",
+    ...(apiKey ? { "X-API-Key": apiKey } : {}),
+    ...customHeaders,
+  };
+  const res = await fetch(url, { ...fetchOptions, headers });
+  const rawText = await res.text();
+  let data = null;
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch (_) {
+      data = null;
+    }
+  }
+  if (!res.ok) {
+    const message =
+      data?.error?.message ||
+      (typeof data?.detail === "string" ? data.detail : null) ||
+      data?.message ||
+      `API request failed (${res.status})`;
+    const err = new Error(message);
+    err.status = res.status;
+    err.code = data?.error?.code || null;
+    err.requestId = data?.error?.request_id || res.headers.get("x-request-id") || null;
+    throw err;
+  }
   return data;
 }
 
@@ -871,7 +923,7 @@ document.getElementById("resetDemoBtn").addEventListener("click", async () => {
   showToast("Demo data reset to clean initial state.", "info");
 });
 
-// --- Real-Time SSE Stream ---
+// --- Real-Time SSE Stream (fetch + ReadableStream) ---
 function setSSEStatus(label, variant) {
   const pill = document.getElementById("sseStatusPill");
   if (!pill) return;
@@ -880,45 +932,273 @@ function setSSEStatus(label, variant) {
   if (span) span.textContent = label;
 }
 
-function connectSSE() {
-  const evt = new EventSource("/api/stream");
-
-  evt.addEventListener("connected", () => {
-    setSSEStatus("Live SSE", "success");
-  });
-
-  evt.addEventListener("chat_message", async (e) => {
-    const payload = JSON.parse(e.data);
-    if (state.activeConversationId && payload.conversation_id === state.activeConversationId) {
-      const convData = await api(`/api/conversations/${state.activeConversationId}`);
-      renderConversationMessages(convData.conversation.messages);
-      const showSurvey = convData.conversation.messages.some((m) => m.metadata && m.metadata.trigger_survey);
-      document.getElementById("surveyCard").classList.toggle("hidden", !showSurvey);
-      document.getElementById("statusPill").textContent = `Status: ${convData.conversation.status}`;
-    }
-    await refreshBadges();
-  });
-
-  evt.addEventListener("handoff_updated", async () => {
-    await loadHandoffs();
-    await refreshBadges();
-  });
-
-  evt.addEventListener("proactive_alert", async () => {
-    await loadProactiveAlerts();
-    await refreshActiveCustomerContext();
-    await refreshBadges();
-  });
-
-  evt.addEventListener("threshold_updated", (e) => {
-    const payload = JSON.parse(e.data);
-    syncThresholdUI(payload.confidence_threshold);
-  });
-
-  evt.onerror = () => {
-    setSSEStatus("Reconnecting SSE", "warning");
-  };
+function hideBadges() {
+  const hoBadge = document.getElementById("handoffBadge");
+  const prBadge = document.getElementById("proactiveBadge");
+  if (hoBadge) hoBadge.classList.add("hidden");
+  if (prBadge) prBadge.classList.add("hidden");
 }
+
+function renderUnauthenticatedState() {
+  const select = document.getElementById("customerSelect");
+  if (select) {
+    select.innerHTML = `<option value="">Connect with an API key first</option>`;
+    select.value = "";
+  }
+  const profileBox = document.getElementById("customerProfileBox");
+  if (profileBox) {
+    profileBox.innerHTML = `<div class="muted" style="padding:6px 2px;">Enter your API key in the top bar and click <strong>Connect</strong> to load customer context.</div>`;
+  }
+  const recordsBox = document.getElementById("customerRecordsBox");
+  if (recordsBox) {
+    recordsBox.innerHTML = `<div class="muted" style="padding:6px 2px;">Records require an authenticated session.</div>`;
+  }
+  const convList = document.getElementById("customerConversationsList");
+  if (convList) {
+    convList.innerHTML = `<div class="muted" style="padding:6px 2px;">Connect with an API key to view conversations.</div>`;
+  }
+  const prevList = document.getElementById("prevInteractionsList");
+  if (prevList) prevList.innerHTML = "";
+  const banner = document.getElementById("proactiveBanner");
+  if (banner) banner.classList.add("hidden");
+  hideBadges();
+}
+
+function disconnectSSE() {
+  if (sseReconnectTimer) {
+    clearTimeout(sseReconnectTimer);
+    sseReconnectTimer = null;
+  }
+  if (sseController) {
+    sseController.abort();
+    sseController = null;
+  }
+}
+
+function scheduleSSEReconnect() {
+  if (!getApiKey()) {
+    setSSEStatus("API Key Needed", "warning");
+    return;
+  }
+  setSSEStatus("Reconnecting SSE", "warning");
+  if (sseReconnectTimer) clearTimeout(sseReconnectTimer);
+  sseReconnectTimer = setTimeout(() => {
+    sseReconnectTimer = null;
+    connectSSE();
+  }, 3000);
+}
+
+async function dispatchSSEEvent(eventName, dataText) {
+  if (eventName === "connected") {
+    setSSEStatus("Live SSE", "success");
+    return;
+  }
+  let payload = {};
+  if (dataText) {
+    try {
+      payload = JSON.parse(dataText);
+    } catch (_) {
+      payload = {};
+    }
+  }
+  if (eventName === "chat_message") {
+    try {
+      if (state.activeConversationId && payload.conversation_id === state.activeConversationId) {
+        const convData = await api(`/api/v1/conversations/${encodeURIComponent(state.activeConversationId)}`);
+        renderConversationMessages(convData.conversation.messages);
+        const showSurvey = convData.conversation.messages.some((m) => m.metadata && m.metadata.trigger_survey);
+        document.getElementById("surveyCard").classList.toggle("hidden", !showSurvey);
+        document.getElementById("statusPill").textContent = `Status: ${convData.conversation.status}`;
+      }
+      await refreshBadges();
+    } catch (err) {
+      showToast(err.message || "Failed to refresh conversation from stream", "error");
+    }
+    return;
+  }
+  if (eventName === "handoff_updated") {
+    try {
+      await loadHandoffs();
+      await refreshBadges();
+    } catch (err) {
+      showToast(err.message || "Failed to refresh handoffs from stream", "error");
+    }
+    return;
+  }
+  if (eventName === "proactive_alert") {
+    try {
+      await loadProactiveAlerts();
+      await refreshActiveCustomerContext();
+      await refreshBadges();
+    } catch (err) {
+      showToast(err.message || "Failed to refresh proactive alerts from stream", "error");
+    }
+    return;
+  }
+  if (eventName === "threshold_updated") {
+    if (payload.confidence_threshold !== undefined && payload.confidence_threshold !== null) {
+      syncThresholdUI(payload.confidence_threshold);
+    }
+  }
+}
+
+function parseAndDispatchSSEFrame(rawFrame) {
+  if (!rawFrame) return;
+  const lines = rawFrame.replaceAll("\r\n", "\n").split("\n");
+  let eventName = "message";
+  const dataLines = [];
+  for (const line of lines) {
+    if (!line || line.startsWith(":")) continue;
+    if (line.startsWith("event:")) {
+      eventName = line.slice(6).trim() || "message";
+    } else if (line.startsWith("data:")) {
+      const val = line.slice(5);
+      dataLines.push(val.startsWith(" ") ? val.slice(1) : val);
+    }
+  }
+  if (!dataLines.length) return;
+  dispatchSSEEvent(eventName, dataLines.join("\n"));
+}
+
+async function connectSSE() {
+  disconnectSSE();
+  const apiKey = getApiKey();
+  if (!apiKey) {
+    setSSEStatus("API Key Needed", "warning");
+    return;
+  }
+  const controller = new AbortController();
+  sseController = controller;
+  try {
+    const res = await fetch("/api/v1/stream", {
+      headers: { "X-API-Key": apiKey, Accept: "text/event-stream" },
+      signal: controller.signal,
+    });
+    if (!res.ok || !res.body) {
+      if (res.status === 401 || res.status === 403) {
+        setSSEStatus("SSE Auth Error", "danger");
+        return;
+      }
+      throw new Error(`SSE HTTP ${res.status}`);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) {
+        buffer += decoder.decode().replaceAll("\r\n", "\n");
+        if (buffer.trim()) parseAndDispatchSSEFrame(buffer);
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true }).replaceAll("\r\n", "\n");
+      let sepIdx = buffer.indexOf("\n\n");
+      while (sepIdx !== -1) {
+        const rawFrame = buffer.slice(0, sepIdx);
+        buffer = buffer.slice(sepIdx + 2);
+        parseAndDispatchSSEFrame(rawFrame);
+        sepIdx = buffer.indexOf("\n\n");
+      }
+    }
+    if (!controller.signal.aborted) {
+      scheduleSSEReconnect();
+    }
+  } catch (err) {
+    if (err.name !== "AbortError" && !controller.signal.aborted) {
+      scheduleSSEReconnect();
+    }
+  }
+}
+
+async function syncHealthSettings() {
+  try {
+    const health = await api("/api/v1/health", { skipAuth: true });
+    if (health && health.confidence_threshold !== undefined && health.confidence_threshold !== null) {
+      syncThresholdUI(health.confidence_threshold);
+    }
+    return health;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function syncAdminSettings() {
+  if (!getApiKey()) return;
+  const resetBtn = document.getElementById("resetDemoBtn");
+  try {
+    const settingsData = await api("/api/v1/settings");
+    if (settingsData.confidence_threshold !== undefined && settingsData.confidence_threshold !== null) {
+      syncThresholdUI(settingsData.confidence_threshold);
+    }
+    if (resetBtn) {
+      const enabled = Boolean(settingsData.enable_demo_endpoints);
+      resetBtn.disabled = !enabled;
+      resetBtn.title = enabled
+        ? "Reset demo conversations, handoffs, and alerts"
+        : "Demo endpoints are disabled (ENABLE_DEMO_ENDPOINTS=false)";
+    }
+  } catch (_) {
+    if (resetBtn) {
+      resetBtn.disabled = false;
+      resetBtn.title = "Admin key required to reset demo data";
+    }
+  }
+}
+
+async function bootstrapAuthenticatedDashboard() {
+  if (!getApiKey()) {
+    setSSEStatus("API Key Needed", "warning");
+    renderUnauthenticatedState();
+    return false;
+  }
+  const loaded = await loadCustomers();
+  await refreshBadges();
+  await syncAdminSettings();
+  connectSSE();
+  return loaded;
+}
+
+async function handleSaveApiKey() {
+  const input = document.getElementById("apiKeyInput");
+  const key = (input?.value || "").trim();
+  if (!key) {
+    showToast("Please enter an API key first.", "error");
+    return;
+  }
+  setApiKey(key);
+  state.activeCustomerId = null;
+  state.activeHandoffId = null;
+  resetConversationView();
+  const ok = await bootstrapAuthenticatedDashboard();
+  if (ok) {
+    showToast("API key connected.", "success");
+  }
+}
+
+document.getElementById("saveApiKeyBtn")?.addEventListener("click", handleSaveApiKey);
+document.getElementById("apiKeyInput")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    handleSaveApiKey();
+  }
+});
+document.getElementById("clearApiKeyBtn")?.addEventListener("click", () => {
+  clearApiKey();
+  disconnectSSE();
+  state.customers = [];
+  state.handoffs = [];
+  state.activeCustomerId = null;
+  state.activeHandoffId = null;
+  resetConversationView();
+  renderUnauthenticatedState();
+  setSSEStatus("API Key Needed", "warning");
+  const resetBtn = document.getElementById("resetDemoBtn");
+  if (resetBtn) {
+    resetBtn.disabled = false;
+    resetBtn.title = "";
+  }
+  showToast("API key cleared.", "info");
+});
 
 // --- Delegated Event Listeners (XSS-safe data-* dispatch) ---
 ["proactiveBanner", "customerConversationsList", "proactiveAlertsList"].forEach((id) => {
@@ -948,9 +1228,14 @@ handoffListEl?.addEventListener("keydown", (e) => {
 
 // Init
 (async function init() {
-  await loadCustomers();
-  await refreshBadges();
-  connectSSE();
+  syncApiKeyInput();
+  await syncHealthSettings();
+  if (getApiKey()) {
+    await bootstrapAuthenticatedDashboard();
+  } else {
+    setSSEStatus("API Key Needed", "warning");
+    renderUnauthenticatedState();
+  }
   const initialHash = window.location.hash.replace("#", "");
   if (["chat", "handoff", "proactive", "analytics"].includes(initialHash)) {
     activateTab(initialHash, false);
