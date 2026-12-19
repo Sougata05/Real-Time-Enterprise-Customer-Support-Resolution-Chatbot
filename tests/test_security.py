@@ -285,7 +285,7 @@ class SecurityHardeningTests(unittest.TestCase):
                 {"conversation_id": cust101_conv, "csat_score": 5, "resolved_confirmed": True, "comment": "Great"},
                 (200, 200, 200),
             ),
-            ("POST", "/api/v1/model/retrain", {}, (403, 403, 200)),
+            ("POST", "/api/v1/model/retrain", {}, (403, 403, 202)),
             ("GET", "/api/v1/analytics", None, (403, 403, 200)),
             ("GET", "/api/v1/kb/docs", None, (403, 200, 200)),
             ("POST", "/api/v1/settings/threshold", {"confidence_threshold": 0.70}, (403, 403, 200)),
@@ -788,7 +788,7 @@ class SecurityHardeningTests(unittest.TestCase):
                 headers=self._headers(rl_admin),
                 json={},
             )
-            self.assertEqual(retrain_1.status_code, 200)
+            self.assertEqual(retrain_1.status_code, 202)
             retrain_2 = rl_client.post(
                 "/api/v1/model/retrain",
                 headers=self._headers(rl_admin),

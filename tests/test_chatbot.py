@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -206,10 +207,20 @@ class EnterpriseSupportChatbotTests(unittest.TestCase):
         self.assertIsNotNone(srv.json()["feedback_recorded"])
 
         retrain = self.client.post("/api/v1/model/retrain", json={})
-        self.assertEqual(retrain.status_code, 200)
-        rt_data = retrain.json()
-        self.assertGreaterEqual(rt_data["newly_incorporated"], 1)
-        self.assertGreaterEqual(rt_data["model_stats"]["feedback_samples_incorporated"], 1)
+        self.assertEqual(retrain.status_code, 202)
+        job_id = retrain.json()["job_id"]
+        job_data = None
+        for _ in range(20):
+            job_resp = self.client.get(f"/api/v1/jobs/{job_id}")
+            self.assertEqual(job_resp.status_code, 200)
+            job_data = job_resp.json()
+            if job_data["status"] in ("succeeded", "failed"):
+                break
+            time.sleep(0.05)
+        assert job_data is not None
+        self.assertEqual(job_data["status"], "succeeded")
+        self.assertGreaterEqual(job_data["result"]["newly_incorporated"], 1)
+        self.assertGreaterEqual(job_data["result"]["model_stats"]["feedback_samples_incorporated"], 1)
 
     def test_sentiment_helper_detects_urgency_and_anger(self) -> None:
         s = analyze_sentiment("THIS IS UNACCEPTABLE!! FIX NOW!!")

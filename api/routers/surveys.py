@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Security
+from fastapi import APIRouter, BackgroundTasks, Depends, Security
 
-from api.dependencies import get_db, get_survey_service
+from api.dependencies import get_db, get_job_service, get_survey_service
 from api.errors import DomainConflictError, EntityNotFoundError
 from api.rate_limit import rate_limit
-from api.schemas.surveys import RetrainResponse, SurveyRequest, SurveyResponse
+from api.schemas.jobs import JobResponse
+from api.schemas.surveys import SurveyRequest, SurveyResponse
 from api.security import Principal, assert_customer_access, require_scope
 from db.database import DatabaseConflictError, SupportDatabase
+from services.job_service import JobService
 from services.survey_feedback import SurveyFeedbackService
 
 router = APIRouter(tags=["Surveys & Model"])
@@ -44,11 +46,14 @@ def submit_survey(
         raise EntityNotFoundError(str(exc)) from exc
 
 
-@router.post("/model/retrain", response_model=RetrainResponse)
+@router.post("/model/retrain", status_code=202, response_model=JobResponse)
 def retrain_model(
-    _principal: Principal = Security(require_scope("model:retrain")),
+    background_tasks: BackgroundTasks,
+    principal: Principal = Security(require_scope("model:retrain")),
     _rate_limit: None = Depends(rate_limit("retrain")),
-    survey_service: SurveyFeedbackService = Depends(get_survey_service),
+    job_service: JobService = Depends(get_job_service),
 ) -> dict[str, Any]:
-    """Incorporate unused feedback records and retrain the local intent classifier."""
-    return survey_service.retrain_from_feedback()
+    """Enqueue an asynchronous intent model retraining job and return HTTP 202."""
+    job = job_service.enqueue_retrain_job(created_by_key_id=principal.key_id)
+    background_tasks.add_task(job_service.run_retrain_job, job["job_id"])
+    return job

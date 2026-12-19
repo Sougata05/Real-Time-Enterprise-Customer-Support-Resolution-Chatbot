@@ -20,6 +20,7 @@ from ml.intent_model import IntentClassifier
 from services.chatbot_orchestrator import ChatbotOrchestrator
 from services.event_bus import EventBus
 from services.handoff_service import HandoffService
+from services.job_service import JobService
 from services.proactive_outreach import ProactiveOutreachEngine
 from services.survey_feedback import SurveyFeedbackService
 
@@ -83,6 +84,7 @@ def create_app(
     handoff_service = HandoffService(db=db)
     survey_service = SurveyFeedbackService(db=db, intent_classifier=intent_clf)
     event_bus = EventBus()
+    job_service = JobService(db=db, survey_service=survey_service, event_bus=event_bus)
 
     app.state.db = db
     app.state.intent_clf = intent_clf
@@ -91,6 +93,7 @@ def create_app(
     app.state.handoff_service = handoff_service
     app.state.survey_service = survey_service
     app.state.event_bus = event_bus
+    app.state.job_service = job_service
     app.state.enable_demo_endpoints = (
         SETTINGS.enable_demo_endpoints
         if enable_demo_endpoints is None
