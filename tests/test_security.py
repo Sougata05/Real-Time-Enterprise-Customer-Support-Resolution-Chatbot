@@ -350,6 +350,73 @@ class SecurityHardeningTests(unittest.TestCase):
             200,
         )
 
+        # Phase 4 routes: /api/v1/jobs* and /api/v1/webhooks*
+        job_id = self.db.list_jobs()[0]["job_id"]
+        created_webhook_id: str | None = None
+        phase4_cases: list[tuple[str, str, dict[str, Any] | None, tuple[int, int, int]]] = [
+            ("GET", "/api/v1/jobs", None, (403, 403, 200)),
+            ("GET", f"/api/v1/jobs/{job_id}", None, (403, 403, 200)),
+            (
+                "POST",
+                "/api/v1/webhooks",
+                {
+                    "url": "https://hooks.example.test/rbac",
+                    "events": ["survey.submitted"],
+                    "description": "RBAC check",
+                },
+                (403, 403, 201),
+            ),
+            ("GET", "/api/v1/webhooks", None, (403, 403, 200)),
+        ]
+        for method, path, payload, expected in phase4_cases:
+            for idx, (role_name, key) in enumerate(role_keys):
+                resp = (
+                    self.client.get(path, headers=self._headers(key))
+                    if method == "GET"
+                    else self.client.post(path, headers=self._headers(key), json=payload)
+                )
+                self.assertEqual(
+                    resp.status_code,
+                    expected[idx],
+                    f"Phase 4 RBAC mismatch for role={role_name} on {method} {path}: {resp.text}",
+                )
+                if expected[idx] == 403:
+                    self.assertEqual(resp.json()["error"]["code"], "FORBIDDEN")
+                elif method == "POST" and path == "/api/v1/webhooks" and role_name == "admin":
+                    created_webhook_id = resp.json()["webhook_id"]
+
+        assert created_webhook_id is not None
+        for idx, (role_name, key) in enumerate(role_keys):
+            deliv_resp = self.client.get(
+                f"/api/v1/webhooks/{created_webhook_id}/deliveries",
+                headers=self._headers(key),
+            )
+            expected_code = (403, 403, 200)[idx]
+            self.assertEqual(
+                deliv_resp.status_code,
+                expected_code,
+                f"Deliveries RBAC mismatch for role={role_name}: {deliv_resp.text}",
+            )
+            if expected_code == 403:
+                self.assertEqual(deliv_resp.json()["error"]["code"], "FORBIDDEN")
+
+        for role_name, key, expected_code in (
+            ("customer", self.cust101_key, 403),
+            ("agent", self.agent_key, 403),
+            ("admin", self.admin_key, 200),
+        ):
+            del_resp = self.client.delete(
+                f"/api/v1/webhooks/{created_webhook_id}",
+                headers=self._headers(key),
+            )
+            self.assertEqual(
+                del_resp.status_code,
+                expected_code,
+                f"Webhook delete RBAC mismatch for role={role_name}: {del_resp.text}",
+            )
+            if expected_code == 403:
+                self.assertEqual(del_resp.json()["error"]["code"], "FORBIDDEN")
+
         # Route 20: POST /api/v1/demo/reset (tested last so seeded records remain intact above)
         self.assertEqual(
             self.client.post("/api/v1/demo/reset", headers=self._headers(self.cust101_key), json={}).status_code,
