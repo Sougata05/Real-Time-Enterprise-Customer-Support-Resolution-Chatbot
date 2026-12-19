@@ -15,6 +15,7 @@ from api.routers.proactive import router as proactive_router
 from api.routers.settings import router as settings_router
 from api.routers.stream import router as stream_router
 from api.routers.surveys import router as surveys_router
+from api.routers.webhooks import router as webhooks_router
 from api.schemas.common import ErrorEnvelope
 
 v1_router = APIRouter(
@@ -41,3 +42,4 @@ v1_router.include_router(jobs_router)
 v1_router.include_router(analytics_router)
 v1_router.include_router(settings_router)
 v1_router.include_router(stream_router)
+v1_router.include_router(webhooks_router)

@@ -15,6 +15,7 @@ from services.handoff_service import HandoffService
 from services.job_service import JobService
 from services.proactive_outreach import ProactiveOutreachEngine
 from services.survey_feedback import SurveyFeedbackService
+from services.webhook_service import WebhookService
 
 
 def get_db(request: Request) -> SupportDatabase:
@@ -55,6 +56,11 @@ def get_event_bus(request: Request) -> EventBus:
 def get_job_service(request: Request) -> JobService:
     """Return the JobService singleton attached to app.state."""
     return request.app.state.job_service
+
+
+def get_webhook_service(request: Request) -> WebhookService:
+    """Return the WebhookService singleton attached to app.state."""
+    return request.app.state.webhook_service
 
 
 def get_pagination(params: PaginationParams = Depends()) -> PaginationParams:

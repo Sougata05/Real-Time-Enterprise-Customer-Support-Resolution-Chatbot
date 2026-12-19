@@ -64,6 +64,13 @@ from api.schemas.surveys import (
     SurveyResponse,
     SurveySchema,
 )
+from api.schemas.webhooks import (
+    WebhookCreateRequest,
+    WebhookCreateResponse,
+    WebhookDeleteResponse,
+    WebhookDeliverySchema,
+    WebhookSummarySchema,
+)
 
 CustomerContextResponse.model_rebuild(
     _types_namespace={"ProactiveAlertSchema": ProactiveAlertSchema}
@@ -126,6 +133,11 @@ __all__ = [
     "ThresholdUpdateRequest",
     "ThresholdUpdateResponse",
     "TranscriptEntrySchema",
+    "WebhookCreateRequest",
+    "WebhookCreateResponse",
+    "WebhookDeleteResponse",
+    "WebhookDeliverySchema",
+    "WebhookSummarySchema",
     "WorkflowCreateRequest",
     "WorkflowDeleteResponse",
     "WorkflowResultSchema",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -23,6 +24,7 @@ from services.handoff_service import HandoffService
 from services.job_service import JobService
 from services.proactive_outreach import ProactiveOutreachEngine
 from services.survey_feedback import SurveyFeedbackService
+from services.webhook_service import WebhookService
 
 
 def _configure_logging() -> None:
@@ -42,6 +44,7 @@ def create_app(
     model_path: str | Path | None = None,
     enable_demo_endpoints: bool | None = None,
     rate_limit_overrides: dict[str, int] | None = None,
+    webhook_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     _configure_logging()
@@ -85,6 +88,13 @@ def create_app(
     survey_service = SurveyFeedbackService(db=db, intent_classifier=intent_clf)
     event_bus = EventBus()
     job_service = JobService(db=db, survey_service=survey_service, event_bus=event_bus)
+    webhook_service = WebhookService(
+        db=db,
+        allow_private_urls=SETTINGS.allow_private_webhook_urls,
+        timeout_seconds=SETTINGS.webhook_timeout_seconds,
+        max_attempts=SETTINGS.webhook_max_attempts,
+        transport=webhook_transport,
+    )
 
     app.state.db = db
     app.state.intent_clf = intent_clf
@@ -94,6 +104,7 @@ def create_app(
     app.state.survey_service = survey_service
     app.state.event_bus = event_bus
     app.state.job_service = job_service
+    app.state.webhook_service = webhook_service
     app.state.enable_demo_endpoints = (
         SETTINGS.enable_demo_endpoints
         if enable_demo_endpoints is None
