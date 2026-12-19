@@ -74,19 +74,6 @@ def claim_handoff(
             "status": updated["status"],
         },
     )
-    if payload.resolve_ticket:
-        background_tasks.add_task(
-            webhook_service.dispatch_event,
-            "handoff.resolved",
-            {
-                "handoff_id": handoff_id,
-                "conversation_id": updated["conversation_id"],
-                "customer_id": updated["customer_id"],
-                "assigned_agent": updated["assigned_agent"],
-                "status": updated["status"],
-                "resolution_notes": updated["resolution_notes"],
-            },
-        )
     return {"handoff": updated}
 
 
