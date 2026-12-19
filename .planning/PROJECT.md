@@ -2,7 +2,7 @@
 
 ## Vision
 
-Transform **ResolveAI** from a monolithic Flask + Jinja2 demo application into a production-ready, **headless API-based platform** powered by **FastAPI**, versioned under `/api/v1`, with native Pydantic schemas, interactive OpenAPI/Swagger documentation, API key + role-based scope security, and database-backed customer/record/knowledge management. The existing web dashboard (`templates/index.html`, `static/app.js`) is preserved strictly as an optional consumer client pointing to `/api/v1`.
+Transform **ResolveAI** into a horizontally scalable, container-ready, observable enterprise API platform while keeping zero-config SQLite + in-memory single-node operation seamless for local development and automated testing.
 
 ## Current State (Shipped v1.0 — 2026-12-19)
 
@@ -12,17 +12,24 @@ Transform **ResolveAI** from a monolithic Flask + Jinja2 demo application into a
 - **Real-Time & Integrations (`services/event_bus.py`, `services/job_service.py`, `services/webhook_service.py`):** Async `StreamingResponse` SSE (`GET /api/v1/stream`) with customer filtering and clean disconnect cleanup, `202 Accepted` background retraining (`POST /api/v1/model/retrain`, `GET /api/v1/jobs/{job_id}`) with thread-safe `RLock` + `os.replace` model swaps, and SSRF-safe HMAC-SHA256 outbound webhooks (`/api/v1/webhooks*`).
 - **Optional UI & Test Suite (`templates/index.html`, `static/app.js`, `tests/`):** `SERVE_WEB_UI=true|false` toggle, API key header & `ReadableStream` SSE consumer UI, and `57/57` passing `unittest` tests (`node --check static/app.js` exit 0).
 
-## Next Milestone Goals
+## Active Milestone: v1.1 — Production Scaling, Containerization & Observability
 
-- PostgreSQL + Redis (`EventBus` pub/sub & distributed rate limiting) for multi-worker / horizontal scaling.
-- External courier, payment gateway, and telecom provider adapters behind `WorkflowEngine` service interfaces.
-- Containerization (`Dockerfile`, CI/CD pipeline, and pinned lockfile).
+### Goals
+1. **Containerization & CI/CD:** Separate runtime vs training dependencies with pinned lockfiles, multi-stage `Dockerfile` + `docker-compose.yml` (API, Postgres, Redis), and GitHub Actions CI running `unittest` + JS checks.
+2. **PostgreSQL Backend Support:** Support `DATABASE_URL` (`postgresql://...`) alongside default SQLite via a unified repository/transaction abstraction with schema migrations and full CRUD/integrity parity.
+3. **Multi-Worker Scaling via Redis:** Support `REDIS_URL` for cross-worker `EventBus` Pub/Sub SSE delivery, distributed rate limiting, and model-retrain reload notifications while keeping in-memory fallbacks when unset.
+4. **Observability & Provider Boundaries:** Expose Prometheus `/api/v1/metrics`, optional OpenTelemetry tracing, structured admin/security audit logs, and pluggable `WorkflowEngine` provider adapter interfaces.
+
+### Out of Scope (v1.1)
+- Kubernetes Helm charts / Terraform cloud-specific IaC.
+- Live third-party courier/payment/telecom credentials (v1.1 defines tested adapter interfaces and mock/HTTP provider boundaries).
+- React/Next.js frontend rewrite.
 
 <details>
-<summary>Existing System Context & Milestone v1.0 Baseline Decisions</summary>
+<summary>Archived v1.0 Baseline Decisions & Context</summary>
 
-- **Core ML & Domain Engine (Reused):** `IntentClassifier` (`ml/intent_model.py`), `KnowledgeRetriever` (`ml/rag_engine.py`), `mask_pii` (`ml/pii_guard.py`), 7-language detection/localization (`ml/language.py`), `sentiment.py`, `confidence.py`, `llm_adapter.py`, `services/*`, and `SupportDatabase` (`db/database.py`).
-- **Locked Architectural Decisions for v1.0:** FastAPI + Uvicorn ASGI; Headless API + optional UI consumer (`SERVE_WEB_UI`); API Key + RBAC scopes (`customer`, `agent`, `admin`); versioned `/api/v1` + uniform `ErrorEnvelope` + `PaginatedResponse[T]`.
-- **v1.0 Out of Scope:** PostgreSQL/Redis migration, live external provider APIs, React/Next.js frontend rewrite.
+- **Core ML & Domain Engine:** `IntentClassifier` (`ml/intent_model.py`), `KnowledgeRetriever` (`ml/rag_engine.py`), `mask_pii` (`ml/pii_guard.py`), 7-language detection/localization (`ml/language.py`), `sentiment.py`, `confidence.py`, `llm_adapter.py`, `services/*`, and `SupportDatabase` (`db/database.py`).
+- **Locked v1.0 Architecture:** FastAPI + Uvicorn ASGI; Headless API + optional UI consumer (`SERVE_WEB_UI`); API Key + RBAC scopes (`customer`, `agent`, `admin`); versioned `/api/v1` + uniform `ErrorEnvelope` + `PaginatedResponse[T]`.
+- **v1.0 Archive:** `.planning/milestones/v1.0-ROADMAP.md` & `.planning/milestones/v1.0-REQUIREMENTS.md`.
 
 </details>
