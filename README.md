@@ -42,11 +42,11 @@ flowchart LR
 
 6. **Live Confidence Threshold Tuner & Zero-Repeat Handoff (`ml/confidence.py`, `services/handoff_service.py`)**
    - Combines intent certainty, top-2 margin, RAG similarity, context grounding, workflow autonomy/risk, anger, and high-value (`₹50,000+` / Ombudsman / legal) triggers.
-   - Live top-bar slider (`POST /api/v1/settings/threshold`) tunes escalation threshold in real time.
+   - Live top-bar slider (`PATCH /api/v1/settings` and `POST /api/v1/settings/threshold`) tunes the persisted escalation threshold in real time.
    - Transfers the complete transcript, customer profile, issue classification, confidence breakdown, sentiment summary, and AI-suggested resolution + draft reply to the Live Agent Workbench.
 
-7. **True Real-Time Server-Sent Events (`services/event_bus.py`, `/api/v1/stream`)**
-   - Pushes live human agent replies, new escalations, proactive alerts, and threshold updates across open browser tabs automatically.
+7. **True Real-Time Server-Sent Events (`services/event_bus.py`, `GET /api/v1/stream`)**
+   - Pushes live human agent replies, new escalations, proactive alerts, and threshold updates across authenticated `X-API-Key` SSE streams automatically.
 
 8. **Proactive Outreach Engine (`services/proactive_outreach.py`)**
    - Scans operational telemetry for delayed deliveries, failed UPI/card payments, and telecom tower degradations, proactively reaching out in the customer's preferred language (including Hindi and Bengali) and handling short follow-ups like `"retry"`.
@@ -55,7 +55,7 @@ flowchart LR
    - Automatic language detection and localized responses across **English (`en`)**, **Hindi (`hi`)**, **Bengali (`bn`)**, **Spanish (`es`)**, **French (`fr`)**, **German (`de`)**, and **Portuguese (`pt`)**.
 
 10. **Post-Interaction CSAT Surveys & Closed-Loop Retraining (`services/survey_feedback.py`)**
-    - Collects 1–5 star CSAT ratings and resolution confirmations, queues verified samples into `feedback_records`, and retrains the intent classifier on demand via `/api/v1/model/retrain`.
+    - Collects 1–5 star CSAT ratings and resolution confirmations, queues verified samples into `feedback_records`, and retrains the intent classifier asynchronously via `POST /api/v1/model/retrain` (`202 Accepted`, polled via `GET /api/v1/jobs/{job_id}`).
 
 ## Quick Start
 
@@ -78,6 +78,12 @@ Once running, interactive OpenAPI documentation is available at:
 - OpenAPI 3.1 JSON: `http://127.0.0.1:5050/openapi.json`
 
 All versioned REST and SSE endpoints are mounted under `/api/v1/*` (e.g., `POST /api/v1/chat`, `GET /api/v1/customers`, `GET /api/v1/handoffs`, `GET /api/v1/stream`).
+
+### Authentication & Configuration
+
+- **API Key Auth (`X-API-Key` / Bearer):** All `/api/v1/*` endpoints (except `GET /api/v1/health`) require an `X-API-Key` header (or `Authorization: Bearer <key>`). Seed deterministic role keys on startup via `BOOTSTRAP_ADMIN_API_KEY`, `BOOTSTRAP_AGENT_API_KEY`, and `BOOTSTRAP_CUSTOMER_API_KEY` (or let startup print a one-time bootstrap admin key). When using the optional dashboard, paste your key into the topbar **API Key** input and click **Connect**.
+- **Headless Mode (`SERVE_WEB_UI`):** Set `SERVE_WEB_UI=true` (default) to serve the optional dashboard at `/` and `/static/*`, or `SERVE_WEB_UI=false` to run a pure headless API (`GET /` and `/static/*` return `404 NOT_FOUND` while `/api/v1/*` and `/docs` remain active).
+- **Demo Reset Gate (`ENABLE_DEMO_ENDPOINTS`):** Set `ENABLE_DEMO_ENDPOINTS=true|false` to control whether `POST /api/v1/demo/reset` is enabled (`false` by default in `config.py` for production safety).
 
 ## Optional Fine-Tuned Gemini Integration
 

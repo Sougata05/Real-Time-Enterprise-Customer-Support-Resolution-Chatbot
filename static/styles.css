@@ -293,6 +293,32 @@ body {
   cursor: pointer;
 }
 
+.api-key-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--surface-solid);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 4px 6px;
+  box-shadow: var(--shadow-xs);
+}
+
+.api-key-input {
+  width: 175px;
+  min-width: 130px;
+  padding: 5px 9px;
+  font-size: 12px;
+  font-family: "Fira Code", ui-monospace, SFMono-Regular, Consolas, monospace;
+  background: var(--surface-solid);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+.api-key-input::placeholder {
+  color: var(--muted);
+}
+
 /* Theme toggle icon visibility */
 .icon-moon { display: none; }
 [data-theme="dark"] .icon-sun { display: none; }
@@ -1499,6 +1525,14 @@ h3 {
   .threshold-slider-wrap {
     width: 100%;
     justify-content: space-between;
+  }
+  .api-key-group {
+    width: 100%;
+  }
+  .api-key-input {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
   }
   .chat-input-bar {
     flex-wrap: wrap;

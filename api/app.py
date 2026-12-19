@@ -45,6 +45,7 @@ def create_app(
     enable_demo_endpoints: bool | None = None,
     rate_limit_overrides: dict[str, int] | None = None,
     webhook_transport: httpx.AsyncBaseTransport | None = None,
+    serve_web_ui: bool | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     _configure_logging()
@@ -110,6 +111,10 @@ def create_app(
         if enable_demo_endpoints is None
         else enable_demo_endpoints
     )
+    effective_serve_web_ui = (
+        SETTINGS.serve_web_ui if serve_web_ui is None else bool(serve_web_ui)
+    )
+    app.state.serve_web_ui = effective_serve_web_ui
     limits = {
         "default": SETTINGS.rate_limit_default_requests,
         "chat": SETTINGS.rate_limit_chat_requests,
@@ -139,7 +144,7 @@ def create_app(
     register_exception_handlers(app)
     app.include_router(v1_router)
 
-    if SETTINGS.serve_web_ui:
+    if effective_serve_web_ui:
         app.include_router(create_ui_router())
         app.mount(
             "/static",

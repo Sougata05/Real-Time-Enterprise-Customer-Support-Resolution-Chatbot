@@ -16,10 +16,18 @@ def create_ui_router() -> APIRouter:
 
     @router.get("/")
     def index(request: Request) -> Response:
+        orchestrator = getattr(request.app.state, "orchestrator", None)
+        scorer = getattr(orchestrator, "scorer", None)
+        live_threshold = float(
+            getattr(scorer, "threshold", SETTINGS.confidence_threshold)
+        )
         return templates.TemplateResponse(
             request=request,
             name="index.html",
-            context={"settings": SETTINGS},
+            context={
+                "settings": SETTINGS,
+                "confidence_threshold": live_threshold,
+            },
         )
 
     return router
