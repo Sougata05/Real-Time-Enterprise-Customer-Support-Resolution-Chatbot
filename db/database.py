@@ -294,6 +294,19 @@ class SupportDatabase:
                 )
                 """,
                 """
+                CREATE TABLE IF NOT EXISTS jobs (
+                    job_id TEXT PRIMARY KEY,
+                    job_type TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'succeeded', 'failed')),
+                    result_json TEXT DEFAULT NULL,
+                    error_message TEXT DEFAULT '',
+                    created_by_key_id TEXT DEFAULT NULL,
+                    created_at TEXT NOT NULL,
+                    started_at TEXT DEFAULT NULL,
+                    completed_at TEXT DEFAULT NULL
+                )
+                """,
+                """
                 DELETE FROM surveys
                 WHERE rowid NOT IN (
                     SELECT MIN(rowid) FROM surveys GROUP BY conversation_id
@@ -316,6 +329,7 @@ class SupportDatabase:
                 "CREATE INDEX IF NOT EXISTS idx_kb_docs_industry ON kb_docs(industry)",
                 "CREATE INDEX IF NOT EXISTS idx_kb_docs_intent ON kb_docs(intent)",
                 "CREATE INDEX IF NOT EXISTS idx_workflow_exec_lookup ON workflow_executions(conversation_id, intent, record_id)",
+                "CREATE INDEX IF NOT EXISTS idx_jobs_status_created ON jobs(status, created_at DESC)",
             )
             for stmt in statements:
                 conn.execute(stmt)
@@ -416,7 +430,7 @@ class SupportDatabase:
             )
 
     def reset_demo_data(self) -> None:
-        """Clear runtime conversations/alerts/handoffs/surveys and re-seed initial data."""
+        """Clear runtime demo tables and re-seed initial data while preserving api_keys, system_settings, and jobs."""
         export_training_artifacts()
         with self.transaction() as conn:
             for table in (
@@ -1654,3 +1668,101 @@ class SupportDatabase:
             ).fetchone()
             assert row is not None
             return dict(row)
+
+    # --- Background Jobs ---
+    def _hydrate_job(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "job_id": row["job_id"],
+            "job_type": row["job_type"],
+            "status": row["status"],
+            "result": json.loads(row["result_json"]) if row["result_json"] is not None else None,
+            "error_message": row["error_message"] or "",
+            "created_by_key_id": row["created_by_key_id"],
+            "created_at": row["created_at"],
+            "started_at": row["started_at"],
+            "completed_at": row["completed_at"],
+        }
+
+    def create_job(
+        self,
+        *,
+        job_type: str,
+        created_by_key_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Insert a new queued background job record and return the hydrated dict."""
+        job_id = f"JOB-{uuid.uuid4().hex[:8].upper()}"
+        now = utc_now()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO jobs (
+                    job_id, job_type, status, result_json, error_message,
+                    created_by_key_id, created_at
+                ) VALUES (?, ?, 'queued', NULL, '', ?, ?)
+                """,
+                (job_id, job_type, created_by_key_id, now),
+            )
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            assert row is not None
+            return self._hydrate_job(row)
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        """Fetch a single background job record by job_id."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            return self._hydrate_job(row) if row else None
+
+    def list_jobs(self, status: str | None = None) -> list[dict[str, Any]]:
+        """List background jobs ordered newest-first, optionally filtered by status."""
+        with self.connect() as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM jobs WHERE status = ? ORDER BY created_at DESC, rowid DESC",
+                    (status,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM jobs ORDER BY created_at DESC, rowid DESC"
+                ).fetchall()
+            return [self._hydrate_job(r) for r in rows]
+
+    def update_job(self, job_id: str, **updates: Any) -> dict[str, Any] | None:
+        """Update status, result, error_message, or lifecycle timestamps on an existing job."""
+        with self.connect() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM jobs WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            if not exists:
+                return None
+
+            fields: list[str] = []
+            values: list[Any] = []
+            if "status" in updates and updates["status"] is not None:
+                fields.append("status = ?")
+                values.append(updates["status"])
+            if "result" in updates:
+                fields.append("result_json = ?")
+                values.append(
+                    json.dumps(updates["result"]) if updates["result"] is not None else None
+                )
+            if "error_message" in updates and updates["error_message"] is not None:
+                fields.append("error_message = ?")
+                values.append(str(updates["error_message"]))
+            if "started_at" in updates:
+                fields.append("started_at = ?")
+                values.append(updates["started_at"])
+            if "completed_at" in updates:
+                fields.append("completed_at = ?")
+                values.append(updates["completed_at"])
+
+            if fields:
+                values.append(job_id)
+                conn.execute(
+                    f"UPDATE jobs SET {', '.join(fields)} WHERE job_id = ?",
+                    tuple(values),
+                )
+        return self.get_job(job_id)

@@ -48,6 +48,7 @@ from api.schemas.handoffs import (
     TranscriptEntrySchema,
 )
 from api.schemas.health import HealthResponse, ModelStatsSchema
+from api.schemas.jobs import JobResponse
 from api.schemas.keys import (
     APIKeyCreateRequest,
     APIKeyCreateResponse,
@@ -103,6 +104,7 @@ __all__ = [
     "HealthResponse",
     "IntentCandidateSchema",
     "IntentResultSchema",
+    "JobResponse",
     "KBDocCreateRequest",
     "KBDocDeleteResponse",
     "KBDocSchema",
