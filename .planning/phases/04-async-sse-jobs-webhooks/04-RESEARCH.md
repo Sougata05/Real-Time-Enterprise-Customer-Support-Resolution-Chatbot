@@ -364,16 +364,15 @@ def validate_webhook_url(url: str, *, allow_private: bool = False) -> str:
 | A3 | New admin-only RBAC scopes `"jobs:read"`, `"webhooks:read"`, and `"webhooks:write"` restrict job polling and webhook management to `admin` keys (`403 FORBIDDEN` for `customer`/`agent`). | Phase Requirements / Security Domain | Low — matches `model:retrain`, `settings:read`, and `keys:read` placement in `api/security.py:41-63`. |
 | A4 | Bounded webhook delivery defaults to `timeout=5.0s` and `max_attempts=3` (configurable/overridable for fast unit tests). | Summary / Architecture Patterns | Low — standard defaults for synchronous-background `httpx` dispatch without stalling workers. |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
-1. **Webhook URL `http://` vs `https://` in default production mode**
+1. **RESOLVED — Webhook URL `http://` vs `https://` in default production mode**
    - What we know: `RT-03` specifies outbound webhook subscriptions and HMAC-SHA256 signatures without mandating HTTPS-only. Local dev/test webhook receivers often use `http://127.0.0.1:<port>` when `ALLOW_PRIVATE_WEBHOOKS=true` or `https://hooks.example.test/...` with `MockTransport`.
-   - What's unclear: Should non-private `http://` URLs be allowed by default, or gated behind a flag?
-   - Recommendation: Allow both `http` and `https` schemes while blocking private/loopback/link-local IPs by default (`ALLOW_PRIVATE_WEBHOOKS=false`), since HMAC-SHA256 signatures still authenticate payloads and internal/localhost test receivers can opt in via `ALLOW_PRIVATE_WEBHOOKS=true`.
+   - Resolution: Adopted in `04-02-PLAN.md` — allow both `http` and `https` schemes while blocking private/loopback/link-local IPs by default (`ALLOW_PRIVATE_WEBHOOKS=false`), since HMAC-SHA256 signatures still authenticate payloads and internal/localhost test receivers can opt in via `ALLOW_PRIVATE_WEBHOOKS=true`.
 
-2. **Should `GET /api/v1/jobs` list jobs in addition to `GET /api/v1/jobs/{job_id}`?**
+2. **RESOLVED — Should `GET /api/v1/jobs` list jobs in addition to `GET /api/v1/jobs/{job_id}`?**
    - What we know: `RT-02` explicitly asks for `GET /api/v1/jobs/{job_id}`.
-   - Recommendation: Implement `GET /api/v1/jobs/{job_id}` (required) and optionally `GET /api/v1/jobs` (`PaginatedResponse[JobResponse]`, matching `API-05`) if minimal extra code.
+   - Resolution: Adopted in `04-01-PLAN.md` — implement both `GET /api/v1/jobs/{job_id}` (required) and `GET /api/v1/jobs` (`PaginatedResponse[JobResponse]`, matching `API-05`).
 
 ## Environment Availability
 
