@@ -2,19 +2,21 @@
 
 **Last Updated:** 2026-12-19
 **Milestone:** 1 — API-Base Transformation
-**Current Phase:** Phase 4 — Async SSE Streaming, Background Retraining & Webhooks (Planned & Verified)
-**Status:** Phase 3 Complete; Phase 4 planned (`04-01-PLAN.md`, `04-02-PLAN.md`, `04-03-PLAN.md` verified `PASS` against `RT-01`..`RT-03`)
+**Current Phase:** Phase 5 — Optional UI Consumer Update & Comprehensive API Test Suite (Ready to Plan)
+**Status:** Phase 4 Complete & Verified (`passed`, `15/15` must-haves, `49/49` tests passing)
 
 ## Active Context
 
 - **Phase 1 (`01-fastapi-foundation`):** Completed & verified (`API-01`..`API-05`).
 - **Phase 2 (`02-auth-rbac-security`):** Completed & verified (`SEC-01`..`SEC-06`).
-- **Phase 3 (`03-database-crud-integrity`):** Completed & verified (`DATA-01`..`DATA-05`, `40/40` tests passing).
-- **Phase 4 (`04-async-sse-jobs-webhooks`):** Research completed (`.planning/phases/04-async-sse-jobs-webhooks/04-RESEARCH.md`) and 3-wave plans verified (`PASS`, 0 blockers, 0 warnings):
-  - `04-01-PLAN.md` (Wave 1): Dual sync/async `EventBus.stream_async()` (`asyncio.Queue` + `loop.call_soon_threadsafe` + clean disconnect cleanup) + `async def` `/api/v1/stream`, `IntentClassifier` `RLock` + atomic `os.replace` `joblib` save, SQLite `jobs` table + `JobService`, `202` `POST /api/v1/model/retrain`, `GET /api/v1/jobs` + `GET /api/v1/jobs/{job_id}`, and Wave 1 `200 -> 202` updates in `tests/test_chatbot.py` & `tests/test_security.py`.
-  - `04-02-PLAN.md` (Wave 2): `webhooks` & `webhook_deliveries` SQLite tables, SSRF-safe `WebhookService` (`follow_redirects=False`, IP/hostname/DNS validation, `ALLOW_PRIVATE_WEBHOOKS`), HMAC-SHA256 signing (`X-ResolveAI-*` headers), `POST/GET/DELETE /api/v1/webhooks` + `/deliveries`, and `BackgroundTasks` triggers for `handoff.escalated` (new escalation only), `handoff.resolved`, `proactive.alert_created`, and `survey.submitted`.
-  - `04-03-PLAN.md` (Wave 3): OpenAPI & RBAC matrix updates in `tests/test_api_v1.py` & `tests/test_security.py`, plus `tests/test_realtime_webhooks.py` covering `RT-01`..`RT-03`.
+- **Phase 3 (`03-database-crud-integrity`):** Completed & verified (`DATA-01`..`DATA-05`).
+- **Phase 4 (`04-async-sse-jobs-webhooks`):** Completed & verified (`RT-01`..`RT-03`):
+  - `services/event_bus.py` & `api/routers/stream.py`: Dual sync/async `EventBus` (`_async_subscribers`, `loop.call_soon_threadsafe`, `stream_async` with clean disconnect cleanup and customer-scoped filtering) + `async def` `GET /api/v1/stream`.
+  - `ml/intent_model.py`, `db/database.py`, `services/job_service.py`, `api/routers/jobs.py`, `api/routers/surveys.py`: `RLock`-protected `IntentClassifier` model swaps + atomic `os.replace` `joblib` saves, `jobs` SQLite table, `JobService` (`threading.Lock`), `202 Accepted` `POST /api/v1/model/retrain`, and admin-scoped `GET /api/v1/jobs` & `GET /api/v1/jobs/{job_id}`.
+  - `config.py`, `.env.example`, `db/database.py`, `services/webhook_service.py`, `api/routers/webhooks.py`: `webhooks` & `webhook_deliveries` SQLite tables, SSRF-safe `WebhookService` (`follow_redirects=False`, IP/hostname/DNS checks, `ALLOW_PRIVATE_WEBHOOKS`), HMAC-SHA256 signing (`X-ResolveAI-*`), `POST/GET/DELETE /api/v1/webhooks` + `/deliveries`, and `BackgroundTasks` triggers for `handoff.escalated` (initial escalation only), `handoff.resolved`, `proactive.alert_created`, and `survey.submitted`.
+  - `tests/`: Added `tests/test_realtime_webhooks.py` (9 tests) and expanded `tests/test_api_v1.py`, `tests/test_security.py`, and `tests/test_chatbot.py`; full suite `49/49` passing (`python -m unittest discover -s tests -v`). `static/app.js` remains untouched until Phase 5.
+  - Verification report written to `.planning/phases/04-async-sse-jobs-webhooks/04-VERIFICATION.md`.
 
 ## Next Action
 
-Run `/gsd-execute-phase 4` to execute Waves 1–3 of Phase 4.
+Run `/gsd-plan-phase 5` (or `/gsd-discuss-phase 5`) to design and execute **Phase 5: Optional UI Consumer Update & Comprehensive API Test Suite** (`UI-01`, `UI-02`, `TEST-01`).
