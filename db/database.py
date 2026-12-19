@@ -307,6 +307,33 @@ class SupportDatabase:
                 )
                 """,
                 """
+                CREATE TABLE IF NOT EXISTS webhooks (
+                    webhook_id TEXT PRIMARY KEY,
+                    url TEXT NOT NULL,
+                    events_json TEXT NOT NULL DEFAULT '[]',
+                    description TEXT NOT NULL DEFAULT '',
+                    secret TEXT NOT NULL,
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    created_by_key_id TEXT DEFAULT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """,
+                """
+                CREATE TABLE IF NOT EXISTS webhook_deliveries (
+                    delivery_id TEXT PRIMARY KEY,
+                    webhook_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK (status IN ('succeeded', 'failed')),
+                    http_status INTEGER DEFAULT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 1,
+                    error_message TEXT NOT NULL DEFAULT '',
+                    delivered_at TEXT NOT NULL,
+                    FOREIGN KEY (webhook_id) REFERENCES webhooks(webhook_id) ON DELETE CASCADE
+                )
+                """,
+                """
                 DELETE FROM surveys
                 WHERE rowid NOT IN (
                     SELECT MIN(rowid) FROM surveys GROUP BY conversation_id
@@ -330,6 +357,8 @@ class SupportDatabase:
                 "CREATE INDEX IF NOT EXISTS idx_kb_docs_intent ON kb_docs(intent)",
                 "CREATE INDEX IF NOT EXISTS idx_workflow_exec_lookup ON workflow_executions(conversation_id, intent, record_id)",
                 "CREATE INDEX IF NOT EXISTS idx_jobs_status_created ON jobs(status, created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_webhooks_active ON webhooks(is_active, created_at DESC)",
+                "CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_webhook ON webhook_deliveries(webhook_id, delivered_at DESC)",
             )
             for stmt in statements:
                 conn.execute(stmt)
@@ -430,7 +459,7 @@ class SupportDatabase:
             )
 
     def reset_demo_data(self) -> None:
-        """Clear runtime demo tables and re-seed initial data while preserving api_keys, system_settings, and jobs."""
+        """Clear runtime demo tables and re-seed initial data while preserving api_keys, system_settings, jobs, webhooks, and webhook_deliveries."""
         export_training_artifacts()
         with self.transaction() as conn:
             for table in (
@@ -1766,3 +1795,153 @@ class SupportDatabase:
                     tuple(values),
                 )
         return self.get_job(job_id)
+
+    # --- Outbound Webhooks ---
+    def _hydrate_webhook(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "webhook_id": row["webhook_id"],
+            "url": row["url"],
+            "events": json.loads(row["events_json"]),
+            "description": row["description"] or "",
+            "secret": row["secret"],
+            "is_active": bool(row["is_active"]),
+            "created_by_key_id": row["created_by_key_id"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def _hydrate_webhook_delivery(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "delivery_id": row["delivery_id"],
+            "webhook_id": row["webhook_id"],
+            "event_type": row["event_type"],
+            "payload": json.loads(row["payload_json"]),
+            "status": row["status"],
+            "http_status": row["http_status"],
+            "attempts": row["attempts"],
+            "error_message": row["error_message"] or "",
+            "delivered_at": row["delivered_at"],
+        }
+
+    def create_webhook(
+        self,
+        *,
+        url: str,
+        events: list[str],
+        description: str = "",
+        secret: str,
+        created_by_key_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Insert a new outbound webhook subscription and return the hydrated record."""
+        webhook_id = f"WH-{uuid.uuid4().hex[:8].upper()}"
+        now = utc_now()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO webhooks (
+                    webhook_id, url, events_json, description, secret,
+                    is_active, created_by_key_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+                """,
+                (
+                    webhook_id,
+                    url,
+                    json.dumps(events),
+                    description,
+                    secret,
+                    created_by_key_id,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM webhooks WHERE webhook_id = ?", (webhook_id,)
+            ).fetchone()
+            assert row is not None
+            return self._hydrate_webhook(row)
+
+    def list_webhooks(self) -> list[dict[str, Any]]:
+        """List all configured webhook subscriptions ordered newest-first."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM webhooks ORDER BY created_at DESC, rowid DESC"
+            ).fetchall()
+            return [self._hydrate_webhook(r) for r in rows]
+
+    def get_webhook(self, webhook_id: str) -> dict[str, Any] | None:
+        """Fetch a single webhook subscription by webhook_id."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM webhooks WHERE webhook_id = ?", (webhook_id,)
+            ).fetchone()
+            return self._hydrate_webhook(row) if row else None
+
+    def delete_webhook(self, webhook_id: str) -> bool:
+        """Delete a webhook subscription (cascading its delivery logs)."""
+        with self.connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM webhooks WHERE webhook_id = ?", (webhook_id,)
+            )
+            return cur.rowcount > 0
+
+    def list_active_webhooks_for_event(self, event_type: str) -> list[dict[str, Any]]:
+        """Return active webhook subscriptions subscribed to event_type."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM webhooks WHERE is_active = 1 ORDER BY created_at DESC, rowid DESC"
+            ).fetchall()
+            return [
+                hydrated
+                for r in rows
+                if event_type in (hydrated := self._hydrate_webhook(r))["events"]
+            ]
+
+    def record_webhook_delivery(
+        self,
+        *,
+        delivery_id: str | None = None,
+        webhook_id: str,
+        event_type: str,
+        payload: dict[str, Any],
+        status: str,
+        http_status: int | None = None,
+        attempts: int = 1,
+        error_message: str = "",
+    ) -> dict[str, Any]:
+        """Persist an outbound webhook delivery attempt summary."""
+        did = delivery_id or f"WHD-{uuid.uuid4().hex[:8].upper()}"
+        now = utc_now()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO webhook_deliveries (
+                    delivery_id, webhook_id, event_type, payload_json,
+                    status, http_status, attempts, error_message, delivered_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    did,
+                    webhook_id,
+                    event_type,
+                    json.dumps(payload),
+                    status,
+                    http_status,
+                    attempts,
+                    error_message,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM webhook_deliveries WHERE delivery_id = ?", (did,)
+            ).fetchone()
+            assert row is not None
+            return self._hydrate_webhook_delivery(row)
+
+    def list_webhook_deliveries(self, webhook_id: str) -> list[dict[str, Any]]:
+        """List delivery logs for a webhook subscription ordered newest-first."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM webhook_deliveries WHERE webhook_id = ? ORDER BY delivered_at DESC, rowid DESC",
+                (webhook_id,),
+            ).fetchall()
+            return [self._hydrate_webhook_delivery(r) for r in rows]

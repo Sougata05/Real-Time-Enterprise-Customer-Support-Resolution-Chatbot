@@ -68,6 +68,13 @@ class Settings:
     # Resolution confidence threshold below which the bot escalates to a human agent.
     confidence_threshold: float = float(os.getenv("CONFIDENCE_THRESHOLD", "0.65"))
 
+    # Outbound webhook delivery & SSRF protection settings.
+    allow_private_webhook_urls: bool = (
+        os.getenv("ALLOW_PRIVATE_WEBHOOK_URLS", "false").lower() == "true"
+    )
+    webhook_timeout_seconds: float = float(os.getenv("WEBHOOK_TIMEOUT_SECONDS", "5.0"))
+    webhook_max_attempts: int = max(1, int(os.getenv("WEBHOOK_MAX_ATTEMPTS", "3")))
+
     # Optional external LLM / Fine-Tuned Gemini configuration.
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")
     fine_tuned_model_id: str = os.getenv("FINE_TUNED_MODEL_ID", "gemini-2.5-flash")
