@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import difflib
+import os
 import re
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -143,20 +146,23 @@ class IntentClassifier:
 
     def __init__(self, model_path: Path = MODEL_PATH) -> None:
         self.model_path = Path(model_path)
+        self._model_lock = threading.RLock()
+        self._train_lock = threading.Lock()
         self.pipeline: Pipeline | None = None
         self.training_stats: dict[str, Any] = {}
         self.load_or_train()
 
     def load_or_train(self) -> None:
-        if self.model_path.exists():
-            bundle = joblib.load(self.model_path)
-            self.pipeline = bundle["pipeline"]
-            self.training_stats = bundle.get("stats", {})
-        else:
-            self.train([])
+        with self._train_lock:
+            if self.model_path.exists():
+                bundle = joblib.load(self.model_path)
+                with self._model_lock:
+                    self.pipeline = bundle["pipeline"]
+                    self.training_stats = dict(bundle.get("stats", {}))
+            else:
+                self._train_unlocked([])
 
-    def train(self, extra_feedback: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-        """Train/retrain on historical tickets plus verified customer/agent feedback records."""
+    def _train_unlocked(self, extra_feedback: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         records: list[tuple[str, str]] = [
             (row["text"], row["intent"]) for row in HISTORICAL_TICKETS
         ]
@@ -187,8 +193,7 @@ class IntentClassifier:
             scores = cross_val_score(pipeline, texts, labels, cv=cv, scoring="accuracy")
             cv_acc = float(scores.mean())
 
-        self.pipeline = pipeline
-        self.training_stats = {
+        new_stats: dict[str, Any] = {
             "total_samples": len(records),
             "base_historical_samples": len(HISTORICAL_TICKETS),
             "feedback_samples_incorporated": feedback_used,
@@ -197,18 +202,45 @@ class IntentClassifier:
             "cv_accuracy": round(cv_acc, 4),
         }
         self.model_path.parent.mkdir(parents=True, exist_ok=True)
-        joblib.dump(
-            {"pipeline": self.pipeline, "stats": self.training_stats},
-            self.model_path,
+        tmp_file = tempfile.NamedTemporaryFile(
+            dir=self.model_path.parent,
+            prefix=".intent_pipeline_",
+            suffix=".tmp",
+            delete=False,
         )
-        return self.training_stats
+        tmp_path = Path(tmp_file.name)
+        tmp_file.close()
+        try:
+            joblib.dump({"pipeline": pipeline, "stats": new_stats}, tmp_path)
+            os.replace(tmp_path, self.model_path)
+        except Exception:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+            raise
+
+        with self._model_lock:
+            self.pipeline = pipeline
+            self.training_stats = new_stats
+        return dict(new_stats)
+
+    def train(self, extra_feedback: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """Train/retrain on historical tickets plus verified customer/agent feedback records."""
+        with self._train_lock:
+            return self._train_unlocked(extra_feedback)
+
+    def get_training_stats(self) -> dict[str, Any]:
+        """Return a thread-safe shallow copy of the current model training metrics."""
+        with self._model_lock:
+            return dict(self.training_stats)
 
     def predict(self, text: str) -> dict[str, Any]:
         """Return predicted intent, calibrated probability, top-3 alternatives, and normalized text."""
-        assert self.pipeline is not None
+        with self._model_lock:
+            pipeline = self.pipeline
+        assert pipeline is not None
         normalized = normalize_noisy_text(text)
-        probs = self.pipeline.predict_proba([normalized])[0]
-        classes = list(self.pipeline.classes_)
+        probs = pipeline.predict_proba([normalized])[0]
+        classes = list(pipeline.classes_)
         ranked = sorted(zip(classes, probs), key=lambda x: x[1], reverse=True)
         top_intent, top_prob = ranked[0]
         return {

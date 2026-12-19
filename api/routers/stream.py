@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Security
+from fastapi import APIRouter, Depends, Request, Security
 from fastapi.responses import StreamingResponse
 
 from api.dependencies import get_event_bus
@@ -14,7 +14,8 @@ router = APIRouter(tags=["Real-Time Stream"])
 
 
 @router.get("/stream")
-def stream_events(
+async def stream_events(
+    request: Request,
     principal: Principal = Security(require_scope("stream:read")),
     _rate_limit: None = Depends(rate_limit("default")),
     event_bus: EventBus = Depends(get_event_bus),
@@ -22,7 +23,10 @@ def stream_events(
     """Stream live EventBus notifications using Server-Sent Events."""
     scoped_customer_id = principal.customer_id if principal.role == "customer" else None
     return StreamingResponse(
-        event_bus.stream(customer_id=scoped_customer_id),
+        event_bus.stream_async(
+            customer_id=scoped_customer_id,
+            is_disconnected=request.is_disconnected,
+        ),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
