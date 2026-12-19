@@ -904,7 +904,19 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertIn("customerConversationsList", js)
         self.assertIn("proactiveAlertsList", js)
         self.assertIn("handoffList", js)
-        self.assertNotIn("/api/v1/", js)
+        self.assertIn("/api/v1/", js)
+        self.assertIsNone(
+            re.search(r'["\'\x60]/api/(?!v1/)', js),
+            "Unexpected legacy unversioned /api/ URL in static/app.js",
+        )
+        self.assertNotIn("new EventSource", js)
+        self.assertIn("X-API-Key", js)
+        self.assertIn("getReader", js)
+        self.assertIn("/api/v1/jobs/", js)
+        self.assertIn("data.items", js)
+        self.assertIn("data?.error?.message", js)
+        self.assertIsNone(re.search(r"rai_(?:adm|agt|cst)_", js))
+        self.assertIsNone(re.search(r"rai_(?:adm|agt|cst)_", html))
 
 
 if __name__ == "__main__":
