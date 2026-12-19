@@ -140,22 +140,122 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
 });
 
 // --- Customer Context ---
-async function loadCustomers() {
-  const data = await api("/api/customers");
-  state.customers = data.customers;
+function renderCustomerSelectOptions(customers) {
   const select = document.getElementById("customerSelect");
-  select.innerHTML = state.customers
+  if (!select) return;
+  select.innerHTML = (customers || [])
     .map(
       (c) =>
         `<option value="${escapeHtml(c.customer_id)}">${escapeHtml(c.name)} (${escapeHtml(c.industry.toUpperCase())} • ${escapeHtml(c.tier)})</option>`
     )
     .join("");
+}
 
-  if (!state.activeCustomerId && state.customers.length) {
-    state.activeCustomerId = state.customers[0].customer_id;
+function renderScopedCustomerPrompt(defaultId = "") {
+  const select = document.getElementById("customerSelect");
+  if (select) {
+    select.innerHTML = `<option value="">Customer-scoped session</option>`;
+    select.value = "";
   }
-  select.value = state.activeCustomerId;
-  await refreshActiveCustomerContext();
+  const profileBox = document.getElementById("customerProfileBox");
+  if (profileBox) {
+    profileBox.innerHTML = `
+      <div class="muted" style="margin-bottom:8px;">Customer-scoped API key active. Enter your Customer ID to load your profile:</div>
+      <div style="display:flex; gap:6px;">
+        <input id="scopedCustomerIdInput" class="text-input small-input" placeholder="e.g. CUST-201" value="${escapeHtml(defaultId)}" aria-label="Customer ID" />
+        <button id="loadScopedCustomerBtn" type="button" class="btn secondary small">Load</button>
+      </div>
+    `;
+    const loadBtn = document.getElementById("loadScopedCustomerBtn");
+    const cidInput = document.getElementById("scopedCustomerIdInput");
+    const submitScoped = async () => {
+      const cid = (cidInput?.value || "").trim();
+      if (!cid) return;
+      state.activeCustomerId = cid;
+      if (select) {
+        select.innerHTML = `<option value="${escapeHtml(cid)}">${escapeHtml(cid)}</option>`;
+        select.value = cid;
+      }
+      await refreshActiveCustomerContext();
+    };
+    loadBtn?.addEventListener("click", submitScoped);
+    cidInput?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitScoped();
+      }
+    });
+  }
+  const recordsBox = document.getElementById("customerRecordsBox");
+  if (recordsBox) recordsBox.innerHTML = "";
+  const convList = document.getElementById("customerConversationsList");
+  if (convList) convList.innerHTML = "";
+  const prevList = document.getElementById("prevInteractionsList");
+  if (prevList) prevList.innerHTML = "";
+}
+
+async function loadCustomers() {
+  if (!getApiKey()) {
+    renderUnauthenticatedState();
+    return false;
+  }
+  try {
+    const data = await api("/api/v1/customers?limit=100");
+    state.customers = data.items || [];
+    renderCustomerSelectOptions(state.customers);
+
+    if (!state.activeCustomerId && state.customers.length) {
+      state.activeCustomerId = state.customers[0].customer_id;
+    } else if (
+      state.activeCustomerId &&
+      !state.customers.some((c) => c.customer_id === state.activeCustomerId)
+    ) {
+      state.activeCustomerId = state.customers.length ? state.customers[0].customer_id : null;
+    }
+    const select = document.getElementById("customerSelect");
+    if (select && state.activeCustomerId) {
+      select.value = state.activeCustomerId;
+    }
+    await refreshActiveCustomerContext();
+    return true;
+  } catch (err) {
+    if (err.status === 403) {
+      let fallbackId = state.activeCustomerId || "CUST-101";
+      let custData = null;
+      try {
+        custData = await api(`/api/v1/customers/${encodeURIComponent(fallbackId)}`);
+      } catch (innerErr) {
+        if (innerErr.status === 403) {
+          try {
+            const alertPage = await api("/api/v1/proactive/alerts?limit=1");
+            const inferredId = alertPage?.items?.[0]?.customer_id;
+            if (inferredId) {
+              fallbackId = inferredId;
+              custData = await api(`/api/v1/customers/${encodeURIComponent(fallbackId)}`);
+            }
+          } catch (_) {}
+        }
+      }
+      if (custData?.customer) {
+        state.customers = [custData.customer];
+        state.activeCustomerId = custData.customer.customer_id;
+        renderCustomerSelectOptions(state.customers);
+        const select = document.getElementById("customerSelect");
+        if (select) select.value = state.activeCustomerId;
+        renderActiveCustomerContext(custData);
+        showToast("Connected with customer-scoped API key.", "info");
+        return true;
+      }
+      state.customers = [];
+      state.activeCustomerId = null;
+      renderScopedCustomerPrompt("");
+      showToast("Customer-scoped key active. Enter your Customer ID to load profile.", "info");
+      return true;
+    }
+    state.customers = [];
+    showToast(err.message || "Failed to load customers", "error");
+    return false;
+  }
 }
 
 function formatINR(amount) {
@@ -176,10 +276,16 @@ function getRecordStatusVariant(status) {
   return "subtle";
 }
 
-async function refreshActiveCustomerContext() {
-  if (!state.activeCustomerId) return;
-  const data = await api(`/api/customers/${state.activeCustomerId}`);
+function renderActiveCustomerContext(data) {
   const c = data.customer;
+  const select = document.getElementById("customerSelect");
+  if (select && ![...select.options].some((opt) => opt.value === c.customer_id)) {
+    const opt = document.createElement("option");
+    opt.value = c.customer_id;
+    opt.textContent = `${c.name} (${c.industry.toUpperCase()} • ${c.tier})`;
+    select.appendChild(opt);
+    select.value = c.customer_id;
+  }
 
   document.getElementById("industryPill").textContent = c.industry.toUpperCase();
   document.getElementById("customerProfileBox").innerHTML = `
@@ -206,7 +312,7 @@ async function refreshActiveCustomerContext() {
     </div>
   `;
 
-  document.getElementById("customerRecordsBox").innerHTML = c.records
+  document.getElementById("customerRecordsBox").innerHTML = (c.records || [])
     .map(
       (r) => `
       <div class="record-item">
@@ -221,7 +327,7 @@ async function refreshActiveCustomerContext() {
     )
     .join("");
 
-  document.getElementById("prevInteractionsList").innerHTML = c.previous_interactions
+  document.getElementById("prevInteractionsList").innerHTML = (c.previous_interactions || [])
     .map((item) => `<li>${escapeHtml(item)}</li>`)
     .join("");
 
@@ -240,7 +346,18 @@ async function refreshActiveCustomerContext() {
   }
 }
 
+async function refreshActiveCustomerContext() {
+  if (!state.activeCustomerId || !getApiKey()) return;
+  try {
+    const data = await api(`/api/v1/customers/${encodeURIComponent(state.activeCustomerId)}`);
+    renderActiveCustomerContext(data);
+  } catch (err) {
+    showToast(err.message || "Failed to load customer context", "error");
+  }
+}
+
 document.getElementById("customerSelect").addEventListener("change", async (e) => {
+  if (!e.target.value) return;
   state.activeCustomerId = e.target.value;
   resetConversationView();
   await refreshActiveCustomerContext();
@@ -317,47 +434,55 @@ document.getElementById("newConvBtn").addEventListener("click", resetConversatio
 document.getElementById("sidebarNewChatBtn").addEventListener("click", resetConversationView);
 
 window.openConversation = async function (conversationId) {
-  activateTab("chat");
-  const data = await api(`/api/conversations/${conversationId}`);
-  const conv = data.conversation;
-  state.activeCustomerId = conv.customer_id;
-  state.activeConversationId = conv.conversation_id;
-  document.getElementById("customerSelect").value = conv.customer_id;
-  await refreshActiveCustomerContext();
+  if (!conversationId) return;
+  try {
+    activateTab("chat");
+    const data = await api(`/api/v1/conversations/${encodeURIComponent(conversationId)}`);
+    const conv = data.conversation;
+    state.activeCustomerId = conv.customer_id;
+    state.activeConversationId = conv.conversation_id;
+    const select = document.getElementById("customerSelect");
+    if (select && [...select.options].some((opt) => opt.value === conv.customer_id)) {
+      select.value = conv.customer_id;
+    }
+    await refreshActiveCustomerContext();
 
-  renderConversationMessages(conv.messages);
-  document.getElementById("chatTitle").textContent = `Session ${conv.conversation_id}`;
-  document.getElementById("langPill").textContent = `Lang: ${(conv.detected_language || "en").toUpperCase()}`;
-  document.getElementById("intentPill").textContent = `Intent: ${conv.current_intent || "—"}`;
-  const lastBot = [...(conv.messages || [])].reverse().find((m) => m.sender !== "customer");
-  document.getElementById("tonePill").textContent = `Tone: ${(lastBot && lastBot.tone_used) || "—"}`;
+    renderConversationMessages(conv.messages);
+    document.getElementById("chatTitle").textContent = `Session ${conv.conversation_id}`;
+    document.getElementById("langPill").textContent = `Lang: ${(conv.detected_language || "en").toUpperCase()}`;
+    document.getElementById("intentPill").textContent = `Intent: ${conv.current_intent || "—"}`;
+    const lastBot = [...(conv.messages || [])].reverse().find((m) => m.sender !== "customer");
+    document.getElementById("tonePill").textContent = `Tone: ${(lastBot && lastBot.tone_used) || "—"}`;
 
-  const statusPill = document.getElementById("statusPill");
-  statusPill.textContent = `Status: ${conv.status}`;
-  statusPill.className = "pill " + (conv.status === "escalated" ? "danger" : "success");
+    const statusPill = document.getElementById("statusPill");
+    statusPill.textContent = `Status: ${conv.status}`;
+    statusPill.className = "pill " + (conv.status === "escalated" ? "danger" : "success");
 
-  const confScore = Number(conv.current_confidence || 0);
-  if (confScore > 0) {
-    document.getElementById("confValue").textContent = `${(confScore * 100).toFixed(0)}% (${confScore.toFixed(2)})`;
-    const bar = document.getElementById("confBarFill");
-    bar.style.width = `${Math.round(confScore * 100)}%`;
-    bar.style.background = conv.status === "escalated" ? "var(--danger)" : "var(--success)";
-  } else {
-    document.getElementById("confValue").textContent = "—";
-    document.getElementById("confBarFill").style.width = "0%";
+    const confScore = Number(conv.current_confidence || 0);
+    if (confScore > 0) {
+      document.getElementById("confValue").textContent = `${(confScore * 100).toFixed(0)}% (${confScore.toFixed(2)})`;
+      const bar = document.getElementById("confBarFill");
+      bar.style.width = `${Math.round(confScore * 100)}%`;
+      bar.style.background = conv.status === "escalated" ? "var(--danger)" : "var(--success)";
+    } else {
+      document.getElementById("confValue").textContent = "—";
+      document.getElementById("confBarFill").style.width = "0%";
+    }
+
+    const traj = data.sentiment_trajectory;
+    if (traj) {
+      const label = traj.latest_sentiment >= 0.15 ? "POSITIVE" : traj.latest_sentiment <= -0.25 ? "NEGATIVE" : "NEUTRAL";
+      document.getElementById("sentimentValue").textContent = `${label} (${traj.latest_sentiment})`;
+      document.getElementById("sentimentTrend").textContent = `Trend: ${traj.trajectory} | Avg: ${traj.avg_sentiment}`;
+      renderSparkline(traj.scores || []);
+      document.getElementById("angerValue").textContent = `${traj.peak_anger} / —`;
+    }
+
+    const showSurvey = conv.messages.some((m) => m.metadata && m.metadata.trigger_survey);
+    document.getElementById("surveyCard").classList.toggle("hidden", !showSurvey);
+  } catch (err) {
+    showToast(err.message || "Failed to open conversation", "error");
   }
-
-  const traj = data.sentiment_trajectory;
-  if (traj) {
-    const label = traj.latest_sentiment >= 0.15 ? "POSITIVE" : traj.latest_sentiment <= -0.25 ? "NEGATIVE" : "NEUTRAL";
-    document.getElementById("sentimentValue").textContent = `${label} (${traj.latest_sentiment})`;
-    document.getElementById("sentimentTrend").textContent = `Trend: ${traj.trajectory} | Avg: ${traj.avg_sentiment}`;
-    renderSparkline(traj.scores || []);
-    document.getElementById("angerValue").textContent = `${traj.peak_anger} / —`;
-  }
-
-  const showSurvey = conv.messages.some((m) => m.metadata && m.metadata.trigger_survey);
-  document.getElementById("surveyCard").classList.toggle("hidden", !showSurvey);
 };
 
 function renderConversationMessages(messages) {
@@ -424,13 +549,17 @@ function appendPendingMessageBubble(text) {
 
 async function sendCustomerMessage(text) {
   if (!text.trim() || state.isSending) return;
+  if (!getApiKey() || !state.activeCustomerId) {
+    showToast("Connect with an API key and select a customer first.", "error");
+    return;
+  }
   state.isSending = true;
   const sendBtn = document.getElementById("sendChatBtn");
   if (sendBtn) sendBtn.disabled = true;
   appendPendingMessageBubble(text);
 
   try {
-    const res = await api("/api/chat", {
+    const res = await api("/api/v1/chat", {
       method: "POST",
       body: JSON.stringify({
         customer_id: state.activeCustomerId,
@@ -440,7 +569,7 @@ async function sendCustomerMessage(text) {
     });
 
     state.activeConversationId = res.conversation_id;
-    const convData = await api(`/api/conversations/${res.conversation_id}`);
+    const convData = await api(`/api/v1/conversations/${encodeURIComponent(res.conversation_id)}`);
     renderConversationMessages(convData.conversation.messages);
     await refreshActiveCustomerContext();
 
@@ -565,16 +694,27 @@ document.getElementById("chatForm").addEventListener("submit", async (e) => {
 
 document.querySelectorAll(".chip").forEach((chip) => {
   chip.addEventListener("click", async () => {
-    const targetCustomer = chip.dataset.customer;
-    if (targetCustomer !== state.activeCustomerId) {
-      state.activeCustomerId = targetCustomer;
-      document.getElementById("customerSelect").value = targetCustomer;
-      resetConversationView();
-      await refreshActiveCustomerContext();
-    } else if (state.activeConversationId) {
-      resetConversationView();
+    if (!getApiKey()) {
+      showToast("Connect with an API key first.", "error");
+      return;
     }
-    await sendCustomerMessage(chip.dataset.msg);
+    try {
+      const targetCustomer = chip.dataset.customer;
+      if (targetCustomer !== state.activeCustomerId) {
+        state.activeCustomerId = targetCustomer;
+        const select = document.getElementById("customerSelect");
+        if (select && [...select.options].some((opt) => opt.value === targetCustomer)) {
+          select.value = targetCustomer;
+        }
+        resetConversationView();
+        await refreshActiveCustomerContext();
+      } else if (state.activeConversationId) {
+        resetConversationView();
+      }
+      await sendCustomerMessage(chip.dataset.msg);
+    } catch (err) {
+      showToast(err.message || "Failed to launch scenario", "error");
+    }
   });
 });
 
@@ -587,12 +727,14 @@ document.querySelectorAll(".star-btn").forEach((btn) => {
   });
 });
 
-document.getElementById("submitSurveyBtn").addEventListener("click", async () => {
+const submitSurveyBtn = document.getElementById("submitSurveyBtn");
+submitSurveyBtn?.addEventListener("click", async () => {
   if (!state.activeConversationId) return;
   const resolved = document.getElementById("resolvedConfirm").checked;
   const comment = document.getElementById("surveyComment").value.trim();
+  submitSurveyBtn.disabled = true;
   try {
-    await api("/api/surveys", {
+    await api("/api/v1/surveys", {
       method: "POST",
       body: JSON.stringify({
         conversation_id: state.activeConversationId,
@@ -606,25 +748,41 @@ document.getElementById("submitSurveyBtn").addEventListener("click", async () =>
     showToast("Survey recorded and queued for model improvement.", "success");
   } catch (err) {
     showToast(err.message || "Failed to submit survey", "error");
+  } finally {
+    submitSurveyBtn.disabled = false;
   }
 });
 
 // --- Live Agent Handoff Workbench ---
 async function loadHandoffs() {
-  const data = await api("/api/handoffs");
-  state.handoffs = data.handoffs;
   const list = document.getElementById("handoffList");
-
-  if (!state.handoffs.length) {
-    list.innerHTML = `<div class="empty-state"><p class="empty-sub">No escalated conversations yet.</p></div>`;
+  if (!getApiKey()) {
+    state.handoffs = [];
+    if (list) {
+      list.innerHTML = `<div class="empty-state"><p class="empty-sub">Connect with an agent or admin API key to view escalated conversations.</p></div>`;
+    }
     document.getElementById("handoffDetailEmpty").classList.remove("hidden");
     document.getElementById("handoffDetailContent").classList.add("hidden");
     return;
   }
+  try {
+    const data = await api("/api/v1/handoffs?limit=100");
+    state.handoffs = data.items || [];
 
-  list.innerHTML = state.handoffs
-    .map(
-      (h) => `
+    if (state.activeHandoffId && !state.handoffs.some((h) => h.handoff_id === state.activeHandoffId)) {
+      state.activeHandoffId = null;
+    }
+
+    if (!state.handoffs.length) {
+      list.innerHTML = `<div class="empty-state"><p class="empty-sub">No escalated conversations yet.</p></div>`;
+      document.getElementById("handoffDetailEmpty").classList.remove("hidden");
+      document.getElementById("handoffDetailContent").classList.add("hidden");
+      return;
+    }
+
+    list.innerHTML = state.handoffs
+      .map(
+        (h) => `
       <div class="queue-item ${h.handoff_id === state.activeHandoffId ? "active" : ""}" data-action="select-handoff" data-handoff-id="${escapeHtml(h.handoff_id)}" tabindex="0" role="button">
         <div class="queue-item-head">
           <strong>${escapeHtml(h.customer_profile.name)}</strong>
@@ -634,14 +792,25 @@ async function loadHandoffs() {
         <div class="muted mono-num">Conf: ${(h.confidence_score * 100).toFixed(0)}% • Status: <strong>${escapeHtml(h.status)}</strong></div>
       </div>
     `
-    )
-    .join("");
+      )
+      .join("");
 
-  if (!state.activeHandoffId && state.handoffs.length) {
-    selectHandoff(state.handoffs[0].handoff_id);
-  } else if (state.activeHandoffId) {
-    const match = state.handoffs.find((h) => h.handoff_id === state.activeHandoffId);
-    if (match) renderHandoffDetail(match);
+    if (!state.activeHandoffId && state.handoffs.length) {
+      selectHandoff(state.handoffs[0].handoff_id);
+    } else if (state.activeHandoffId) {
+      const match = state.handoffs.find((h) => h.handoff_id === state.activeHandoffId);
+      if (match) renderHandoffDetail(match);
+    }
+  } catch (err) {
+    state.handoffs = [];
+    state.activeHandoffId = null;
+    document.getElementById("handoffDetailEmpty").classList.remove("hidden");
+    document.getElementById("handoffDetailContent").classList.add("hidden");
+    if (err.status === 403) {
+      list.innerHTML = `<div class="empty-state"><p class="empty-title">Agent or Admin Key Required</p><p class="empty-sub">Live agent handoffs are restricted to agent and admin API keys.</p></div>`;
+      return;
+    }
+    showToast(err.message || "Failed to load handoffs", "error");
   }
 }
 
@@ -692,16 +861,24 @@ function renderHandoffDetail(h, forceResetDraft = false) {
 
 document.getElementById("refreshHandoffsBtn").addEventListener("click", loadHandoffs);
 
-document.getElementById("claimHandoffBtn").addEventListener("click", async () => {
+const claimHandoffBtn = document.getElementById("claimHandoffBtn");
+claimHandoffBtn?.addEventListener("click", async () => {
   if (!state.activeHandoffId) return;
   const agent = document.getElementById("agentNameInput").value.trim();
-  await api(`/api/handoffs/${state.activeHandoffId}/claim`, {
-    method: "POST",
-    body: JSON.stringify({ agent_name: agent }),
-  });
-  await loadHandoffs();
-  await refreshBadges();
-  showToast(`Ticket claimed by ${agent || "Senior Specialist"}.`, "success");
+  claimHandoffBtn.disabled = true;
+  try {
+    await api(`/api/v1/handoffs/${encodeURIComponent(state.activeHandoffId)}/claim`, {
+      method: "POST",
+      body: JSON.stringify({ agent_name: agent }),
+    });
+    await loadHandoffs();
+    await refreshBadges();
+    showToast(`Ticket claimed by ${agent || "Senior Specialist"}.`, "success");
+  } catch (err) {
+    showToast(err.message || "Failed to claim handoff", "error");
+  } finally {
+    claimHandoffBtn.disabled = false;
+  }
 });
 
 async function sendHumanReply(resolveTicket) {
@@ -710,26 +887,37 @@ async function sendHumanReply(resolveTicket) {
   const reply = document.getElementById("agentReplyInput").value.trim();
   if (!reply) return;
 
-  await api(`/api/handoffs/${state.activeHandoffId}/reply`, {
-    method: "POST",
-    body: JSON.stringify({
-      agent_name: agent,
-      reply_text: reply,
-      resolve_ticket: resolveTicket,
-      resolution_notes: resolveTicket ? "Resolved by live specialist" : "",
-    }),
-  });
-  document.getElementById("agentReplyInput").value = "";
-  await loadHandoffs();
-  await refreshBadges();
-  showToast(resolveTicket ? "Reply sent & ticket resolved." : "Agent reply sent to customer.", "success");
+  const sendBtn = document.getElementById("sendAgentReplyBtn");
+  const resolveBtn = document.getElementById("resolveAgentTicketBtn");
+  if (sendBtn) sendBtn.disabled = true;
+  if (resolveBtn) resolveBtn.disabled = true;
+  try {
+    await api(`/api/v1/handoffs/${encodeURIComponent(state.activeHandoffId)}/reply`, {
+      method: "POST",
+      body: JSON.stringify({
+        agent_name: agent,
+        reply_text: reply,
+        resolve_ticket: resolveTicket,
+        resolution_notes: resolveTicket ? "Resolved by live specialist" : "",
+      }),
+    });
+    document.getElementById("agentReplyInput").value = "";
+    await loadHandoffs();
+    await refreshBadges();
+    showToast(resolveTicket ? "Reply sent & ticket resolved." : "Agent reply sent to customer.", "success");
 
-  if (state.activeConversationId) {
-    const convData = await api(`/api/conversations/${state.activeConversationId}`);
-    renderConversationMessages(convData.conversation.messages);
-    const showSurvey = convData.conversation.messages.some((m) => m.metadata && m.metadata.trigger_survey);
-    document.getElementById("surveyCard").classList.toggle("hidden", !showSurvey);
-    document.getElementById("statusPill").textContent = `Status: ${convData.conversation.status}`;
+    if (state.activeConversationId) {
+      const convData = await api(`/api/v1/conversations/${encodeURIComponent(state.activeConversationId)}`);
+      renderConversationMessages(convData.conversation.messages);
+      const showSurvey = convData.conversation.messages.some((m) => m.metadata && m.metadata.trigger_survey);
+      document.getElementById("surveyCard").classList.toggle("hidden", !showSurvey);
+      document.getElementById("statusPill").textContent = `Status: ${convData.conversation.status}`;
+    }
+  } catch (err) {
+    showToast(err.message || "Failed to send agent reply", "error");
+  } finally {
+    if (sendBtn) sendBtn.disabled = false;
+    if (resolveBtn) resolveBtn.disabled = false;
   }
 }
 
@@ -738,15 +926,23 @@ document.getElementById("resolveAgentTicketBtn").addEventListener("click", () =>
 
 // --- Proactive Outreach ---
 async function loadProactiveAlerts() {
-  const data = await api("/api/proactive/alerts");
   const container = document.getElementById("proactiveAlertsList");
-  if (!data.alerts.length) {
-    container.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><p class="empty-title">No Proactive Alerts Yet</p><p class="empty-sub">Click "Scan Operational Telemetry" to detect delayed shipments, failed payments, and tower degradations.</p></div>`;
+  if (!getApiKey()) {
+    if (container) {
+      container.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><p class="empty-title">API Key Required</p><p class="empty-sub">Connect with an API key in the top bar to view proactive outreach alerts.</p></div>`;
+    }
     return;
   }
-  container.innerHTML = data.alerts
-    .map(
-      (a) => `
+  try {
+    const data = await api("/api/v1/proactive/alerts?limit=100");
+    const alerts = data.items || [];
+    if (!alerts.length) {
+      container.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><p class="empty-title">No Proactive Alerts Yet</p><p class="empty-sub">Click "Scan Operational Telemetry" to detect delayed shipments, failed payments, and tower degradations.</p></div>`;
+      return;
+    }
+    container.innerHTML = alerts
+      .map(
+        (a) => `
       <div class="subcard alert-card">
         <div>
           <div class="card-header" style="margin-bottom:8px;">
@@ -760,134 +956,216 @@ async function loadProactiveAlerts() {
           <button type="button" class="btn small primary" data-action="open-conversation" data-conv-id="${escapeHtml(a.conversation_id)}">Open Customer Chat</button>
         </div>
       </div>`
-    )
-    .join("");
+      )
+      .join("");
+  } catch (err) {
+    if (err.status === 401 || err.status === 403) {
+      container.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><p class="empty-title">Proactive Alerts Unavailable</p><p class="empty-sub">${escapeHtml(err.message)}</p></div>`;
+      return;
+    }
+    showToast(err.message || "Failed to load proactive alerts", "error");
+  }
 }
 
-document.getElementById("scanProactiveBtn").addEventListener("click", async () => {
-  const res = await api("/api/proactive/scan", { method: "POST", body: JSON.stringify({}) });
-  await loadProactiveAlerts();
-  await refreshActiveCustomerContext();
-  await refreshBadges();
-  const count = (res.new_alerts || []).length;
-  showToast(count > 0 ? `Detected ${count} new proactive outreach alert(s).` : "Telemetry scan complete — no new anomalies.", "success");
+const scanProactiveBtn = document.getElementById("scanProactiveBtn");
+scanProactiveBtn?.addEventListener("click", async () => {
+  scanProactiveBtn.disabled = true;
+  try {
+    const res = await api("/api/v1/proactive/scan", { method: "POST", body: JSON.stringify({}) });
+    await loadProactiveAlerts();
+    await refreshActiveCustomerContext();
+    await refreshBadges();
+    const count = (res.new_alerts || []).length;
+    showToast(count > 0 ? `Detected ${count} new proactive outreach alert(s).` : "Telemetry scan complete — no new anomalies.", "success");
+  } catch (err) {
+    showToast(err.message || "Failed to scan operational telemetry", "error");
+  } finally {
+    scanProactiveBtn.disabled = false;
+  }
 });
 
 // --- Analytics & Model Lab ---
 async function loadAnalytics() {
-  const data = await api("/api/analytics");
-  const s = data.summary;
-  document.getElementById("kpiRow").innerHTML = `
-    <div class="kpi-card">
-      <div class="kpi-head">
-        <span class="muted">Total Conversations</span>
-        <span class="kpi-icon" aria-hidden="true">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-        </span>
-      </div>
-      <div class="kpi-num mono-num">${s.total_conversations}</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-head">
-        <span class="muted">Autonomous Resolution</span>
-        <span class="kpi-icon" aria-hidden="true">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
-        </span>
-      </div>
-      <div class="kpi-num mono-num">${s.autonomous_resolution_rate}%</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-head">
-        <span class="muted">Pending Handoffs</span>
-        <span class="kpi-icon" aria-hidden="true">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-        </span>
-      </div>
-      <div class="kpi-num mono-num">${s.pending_handoffs}</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-head">
-        <span class="muted">Proactive Alerts Sent</span>
-        <span class="kpi-icon" aria-hidden="true">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/></svg>
-        </span>
-      </div>
-      <div class="kpi-num mono-num">${s.proactive_outreach_count}</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-head">
-        <span class="muted">Average CSAT</span>
-        <span class="kpi-icon" aria-hidden="true">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-        </span>
-      </div>
-      <div class="kpi-num mono-num">${s.avg_csat !== null ? s.avg_csat + " / 5" : "—"}</div>
-    </div>
-  `;
-
-  const m = data.model_stats || {};
-  document.getElementById("modelStatsBox").innerHTML = [
-    renderBarRow("Training Accuracy", `${((m.train_accuracy || 0) * 100).toFixed(1)}%`, (m.train_accuracy || 0) * 100, "success"),
-    renderBarRow("Cross-Validation Accuracy", `${((m.cv_accuracy || 0) * 100).toFixed(1)}%`, (m.cv_accuracy || 0) * 100),
-    renderBarRow("Total Historical + Feedback Samples", `${m.total_samples || 0} (${m.feedback_samples_incorporated || 0} from CSAT)`, Math.min(100, m.total_samples || 0)),
-    renderBarRow("Active Escalation Threshold", `${((data.confidence_threshold || 0.65) * 100).toFixed(0)}%`, (data.confidence_threshold || 0.65) * 100, "warning"),
-  ].join("");
-
-  const totalConv = Math.max(1, s.total_conversations);
-  const langBars = Object.entries(s.languages || {})
-    .map(([lang, cnt]) => renderBarRow(`Lang: ${lang.toUpperCase()}`, `${cnt}`, (cnt / totalConv) * 100))
-    .join("");
-  const indBars = Object.entries(s.industries || {})
-    .map(([ind, cnt]) => renderBarRow(`Industry: ${ind.toUpperCase()}`, `${cnt}`, (cnt / totalConv) * 100))
-    .join("");
-
-  document.getElementById("distributionBox").innerHTML = [
-    renderBarRow("Autonomous Resolution Rate", `${s.autonomous_resolution_rate}%`, s.autonomous_resolution_rate, "success"),
-    langBars || `<div class="muted">No conversations recorded yet.</div>`,
-    indBars,
-  ].join("");
-
+  const kpiRow = document.getElementById("kpiRow");
+  const modelStatsBox = document.getElementById("modelStatsBox");
+  const distributionBox = document.getElementById("distributionBox");
   const fbBox = document.getElementById("feedbackTableBox");
-  if (!data.feedback_records.length) {
-    fbBox.innerHTML = `<div class="empty-state"><p class="empty-sub">Complete a chat and submit a CSAT survey to populate the continuous learning queue.</p></div>`;
-  } else {
-    fbBox.innerHTML = data.feedback_records
-      .map(
-        (f) => `
-        <div class="record-item">
-          <div><strong>"${escapeHtml(f.user_text)}"</strong></div>
-          <div class="muted">Predicted: ${escapeHtml(f.predicted_intent)} → Target: ${escapeHtml(f.corrected_intent)} | CSAT: ${f.csat_score}/5 | Trained: ${f.used_in_training ? "Yes" : "Pending"}</div>
-        </div>`
-      )
+  if (!getApiKey()) {
+    if (kpiRow) kpiRow.innerHTML = "";
+    if (modelStatsBox) modelStatsBox.innerHTML = `<div class="muted">Connect with an admin API key to view model stats.</div>`;
+    if (distributionBox) distributionBox.innerHTML = `<div class="muted">Connect with an admin API key to view distribution metrics.</div>`;
+    if (fbBox) fbBox.innerHTML = `<div class="empty-state"><p class="empty-sub">Admin API key required to view feedback records.</p></div>`;
+    return;
+  }
+  try {
+    const data = await api("/api/v1/analytics");
+    const s = data.summary;
+    kpiRow.innerHTML = `
+      <div class="kpi-card">
+        <div class="kpi-head">
+          <span class="muted">Total Conversations</span>
+          <span class="kpi-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          </span>
+        </div>
+        <div class="kpi-num mono-num">${s.total_conversations}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-head">
+          <span class="muted">Autonomous Resolution</span>
+          <span class="kpi-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+          </span>
+        </div>
+        <div class="kpi-num mono-num">${s.autonomous_resolution_rate}%</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-head">
+          <span class="muted">Pending Handoffs</span>
+          <span class="kpi-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          </span>
+        </div>
+        <div class="kpi-num mono-num">${s.pending_handoffs}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-head">
+          <span class="muted">Proactive Alerts Sent</span>
+          <span class="kpi-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/></svg>
+          </span>
+        </div>
+        <div class="kpi-num mono-num">${s.proactive_outreach_count}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-head">
+          <span class="muted">Average CSAT</span>
+          <span class="kpi-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+          </span>
+        </div>
+        <div class="kpi-num mono-num">${s.avg_csat !== null ? s.avg_csat + " / 5" : "—"}</div>
+      </div>
+    `;
+
+    const m = data.model_stats || {};
+    modelStatsBox.innerHTML = [
+      renderBarRow("Training Accuracy", `${((m.train_accuracy || 0) * 100).toFixed(1)}%`, (m.train_accuracy || 0) * 100, "success"),
+      renderBarRow("Cross-Validation Accuracy", `${((m.cv_accuracy || 0) * 100).toFixed(1)}%`, (m.cv_accuracy || 0) * 100),
+      renderBarRow("Total Historical + Feedback Samples", `${m.total_samples || 0} (${m.feedback_samples_incorporated || 0} from CSAT)`, Math.min(100, m.total_samples || 0)),
+      renderBarRow("Active Escalation Threshold", `${((data.confidence_threshold || 0.65) * 100).toFixed(0)}%`, (data.confidence_threshold || 0.65) * 100, "warning"),
+    ].join("");
+
+    const totalConv = Math.max(1, s.total_conversations);
+    const langBars = Object.entries(s.languages || {})
+      .map(([lang, cnt]) => renderBarRow(`Lang: ${lang.toUpperCase()}`, `${cnt}`, (cnt / totalConv) * 100))
       .join("");
+    const indBars = Object.entries(s.industries || {})
+      .map(([ind, cnt]) => renderBarRow(`Industry: ${ind.toUpperCase()}`, `${cnt}`, (cnt / totalConv) * 100))
+      .join("");
+
+    distributionBox.innerHTML = [
+      renderBarRow("Autonomous Resolution Rate", `${s.autonomous_resolution_rate}%`, s.autonomous_resolution_rate, "success"),
+      langBars || `<div class="muted">No conversations recorded yet.</div>`,
+      indBars,
+    ].join("");
+
+    if (!data.feedback_records.length) {
+      fbBox.innerHTML = `<div class="empty-state"><p class="empty-sub">Complete a chat and submit a CSAT survey to populate the continuous learning queue.</p></div>`;
+    } else {
+      fbBox.innerHTML = data.feedback_records
+        .map(
+          (f) => `
+          <div class="record-item">
+            <div><strong>"${escapeHtml(f.user_text)}"</strong></div>
+            <div class="muted">Predicted: ${escapeHtml(f.predicted_intent)} → Target: ${escapeHtml(f.corrected_intent)} | CSAT: ${f.csat_score}/5 | Trained: ${f.used_in_training ? "Yes" : "Pending"}</div>
+          </div>`
+        )
+        .join("");
+    }
+  } catch (err) {
+    if (err.status === 403) {
+      if (kpiRow) kpiRow.innerHTML = "";
+      if (modelStatsBox) modelStatsBox.innerHTML = `<div class="muted">Admin API key required to view analytics and model metrics.</div>`;
+      if (distributionBox) distributionBox.innerHTML = `<div class="muted">Restricted to admin scope (analytics:read).</div>`;
+      if (fbBox) fbBox.innerHTML = `<div class="empty-state"><p class="empty-title">Admin Key Required</p><p class="empty-sub">Analytics &amp; Model Lab requires an admin API key.</p></div>`;
+      return;
+    }
+    showToast(err.message || "Failed to load analytics", "error");
   }
 }
 
-document.getElementById("retrainModelBtn").addEventListener("click", async () => {
-  const res = await api("/api/model/retrain", { method: "POST", body: JSON.stringify({}) });
-  document.getElementById("retrainNotice").textContent = `Retrained! Incorporated ${res.newly_incorporated} new feedback samples. CV Accuracy: ${(res.model_stats.cv_accuracy * 100).toFixed(1)}%`;
-  await loadAnalytics();
-  showToast("Intent model retrained successfully.", "success");
+async function pollJobUntilDone(jobId, intervalMs = 250, maxAttempts = 120) {
+  for (let i = 0; i < maxAttempts; i++) {
+    const job = await api(`/api/v1/jobs/${encodeURIComponent(jobId)}`);
+    if (job.status === "succeeded" || job.status === "failed") {
+      return job;
+    }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  throw new Error("Retraining job timed out while polling status");
+}
+
+const retrainModelBtn = document.getElementById("retrainModelBtn");
+retrainModelBtn?.addEventListener("click", async () => {
+  retrainModelBtn.disabled = true;
+  const notice = document.getElementById("retrainNotice");
+  try {
+    if (notice) notice.textContent = "Enqueuing retraining job...";
+    const queued = await api("/api/v1/model/retrain", { method: "POST", body: JSON.stringify({}) });
+    if (notice) notice.textContent = `Job ${queued.job_id} queued — polling status...`;
+    const job = await pollJobUntilDone(queued.job_id);
+    if (job.status === "failed") {
+      throw new Error(job.error_message || "Retraining job failed");
+    }
+    const result = job.result || {};
+    const cvAcc = Number(result.model_stats?.cv_accuracy || 0) * 100;
+    if (notice) {
+      notice.textContent = `Retrained! Incorporated ${result.newly_incorporated ?? 0} new feedback samples. CV Accuracy: ${cvAcc.toFixed(1)}%`;
+    }
+    await loadAnalytics();
+    showToast("Intent model retrained successfully.", "success");
+  } catch (err) {
+    if (notice) notice.textContent = err.message || "Retraining failed.";
+    showToast(err.message || "Failed to retrain intent model", "error");
+  } finally {
+    retrainModelBtn.disabled = false;
+  }
 });
 
+function updateBadge(badgeId, count) {
+  const badge = document.getElementById(badgeId);
+  if (!badge) return;
+  if (count > 0) {
+    badge.textContent = count;
+    badge.classList.remove("hidden");
+  } else {
+    badge.classList.add("hidden");
+  }
+}
+
 async function refreshBadges() {
+  if (!getApiKey()) {
+    hideBadges();
+    return;
+  }
   try {
-    const data = await api("/api/analytics");
-    const hoBadge = document.getElementById("handoffBadge");
-    const prBadge = document.getElementById("proactiveBadge");
-    if (data.summary.pending_handoffs > 0) {
-      hoBadge.textContent = data.summary.pending_handoffs;
-      hoBadge.classList.remove("hidden");
-    } else {
-      hoBadge.classList.add("hidden");
+    const data = await api("/api/v1/analytics");
+    updateBadge("handoffBadge", Number(data?.summary?.pending_handoffs || 0));
+    updateBadge("proactiveBadge", Number(data?.summary?.proactive_outreach_count || 0));
+  } catch (err) {
+    if (err.status !== 403) return;
+    try {
+      const [hoData, prData] = await Promise.all([
+        api("/api/v1/handoffs?status=pending&limit=1"),
+        api("/api/v1/proactive/alerts?limit=1"),
+      ]);
+      updateBadge("handoffBadge", Number(hoData?.total || 0));
+      updateBadge("proactiveBadge", Number(prData?.total || 0));
+    } catch (_) {
+      hideBadges();
     }
-    if (data.summary.proactive_outreach_count > 0) {
-      prBadge.textContent = data.summary.proactive_outreach_count;
-      prBadge.classList.remove("hidden");
-    } else {
-      prBadge.classList.add("hidden");
-    }
-  } catch (_) {}
+  }
 }
 
 // --- Threshold Slider & Demo Reset ---
@@ -899,28 +1177,46 @@ function syncThresholdUI(val) {
   document.getElementById("confThresholdMarker").style.left = `${Math.round(Number(num) * 100)}%`;
 }
 
-document.getElementById("thresholdSlider").addEventListener("input", (e) => {
+const thresholdSliderEl = document.getElementById("thresholdSlider");
+thresholdSliderEl?.addEventListener("input", (e) => {
   syncThresholdUI(e.target.value);
 });
 
-document.getElementById("thresholdSlider").addEventListener("change", async (e) => {
-  const res = await api("/api/settings/threshold", {
-    method: "POST",
-    body: JSON.stringify({ confidence_threshold: Number(e.target.value) }),
-  });
-  syncThresholdUI(res.confidence_threshold);
-  showToast(`Escalation threshold updated to ${Number(res.confidence_threshold).toFixed(2)}.`, "info");
+thresholdSliderEl?.addEventListener("change", async (e) => {
+  thresholdSliderEl.disabled = true;
+  try {
+    const res = await api("/api/v1/settings", {
+      method: "PATCH",
+      body: JSON.stringify({ confidence_threshold: Number(e.target.value) }),
+    });
+    syncThresholdUI(res.confidence_threshold);
+    showToast(`Escalation threshold updated to ${Number(res.confidence_threshold).toFixed(2)}.`, "info");
+  } catch (err) {
+    showToast(err.message || "Failed to update escalation threshold", "error");
+    await syncHealthSettings();
+  } finally {
+    thresholdSliderEl.disabled = false;
+  }
 });
 
-document.getElementById("resetDemoBtn").addEventListener("click", async () => {
-  await api("/api/demo/reset", { method: "POST", body: JSON.stringify({}) });
-  state.activeHandoffId = null;
-  resetConversationView();
-  await loadCustomers();
-  await loadHandoffs();
-  await loadProactiveAlerts();
-  await refreshBadges();
-  showToast("Demo data reset to clean initial state.", "info");
+const resetDemoBtn = document.getElementById("resetDemoBtn");
+resetDemoBtn?.addEventListener("click", async () => {
+  resetDemoBtn.disabled = true;
+  try {
+    await api("/api/v1/demo/reset", { method: "POST", body: JSON.stringify({}) });
+    state.activeHandoffId = null;
+    resetConversationView();
+    await loadCustomers();
+    await loadHandoffs();
+    await loadProactiveAlerts();
+    await refreshBadges();
+    showToast("Demo data reset to clean initial state.", "info");
+  } catch (err) {
+    showToast(err.message || "Failed to reset demo data", "error");
+  } finally {
+    resetDemoBtn.disabled = false;
+    await syncAdminSettings();
+  }
 });
 
 // --- Real-Time SSE Stream (fetch + ReadableStream) ---
