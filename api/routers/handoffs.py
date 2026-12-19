@@ -4,9 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, Query, Security
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, Query, Security
 
-from api.dependencies import get_db, get_event_bus, get_handoff_service
+from api.dependencies import (
+    get_db,
+    get_event_bus,
+    get_handoff_service,
+    get_webhook_service,
+)
 from api.errors import DomainConflictError, EntityNotFoundError
 from api.rate_limit import rate_limit
 from api.schemas.common import PaginatedResponse, PaginationParams
@@ -20,6 +25,7 @@ from api.security import Principal, require_scope
 from db.database import DatabaseConflictError, SupportDatabase
 from services.event_bus import EventBus
 from services.handoff_service import HandoffService
+from services.webhook_service import WebhookService
 
 router = APIRouter(prefix="/handoffs", tags=["Handoffs"])
 
@@ -68,6 +74,19 @@ def claim_handoff(
             "status": updated["status"],
         },
     )
+    if payload.resolve_ticket:
+        background_tasks.add_task(
+            webhook_service.dispatch_event,
+            "handoff.resolved",
+            {
+                "handoff_id": handoff_id,
+                "conversation_id": updated["conversation_id"],
+                "customer_id": updated["customer_id"],
+                "assigned_agent": updated["assigned_agent"],
+                "status": updated["status"],
+                "resolution_notes": updated["resolution_notes"],
+            },
+        )
     return {"handoff": updated}
 
 
@@ -75,10 +94,12 @@ def claim_handoff(
 def reply_handoff(
     handoff_id: str,
     payload: HandoffReplyRequest,
+    background_tasks: BackgroundTasks,
     _principal: Principal = Security(require_scope("handoffs:write")),
     _rate_limit: None = Depends(rate_limit("default")),
     handoff_service: HandoffService = Depends(get_handoff_service),
     event_bus: EventBus = Depends(get_event_bus),
+    webhook_service: WebhookService = Depends(get_webhook_service),
 ) -> dict[str, Any]:
     """Send a human specialist reply and optionally resolve the escalated conversation."""
     try:
@@ -111,4 +132,17 @@ def reply_handoff(
             "status": updated["status"],
         },
     )
+    if payload.resolve_ticket:
+        background_tasks.add_task(
+            webhook_service.dispatch_event,
+            "handoff.resolved",
+            {
+                "handoff_id": handoff_id,
+                "conversation_id": updated["conversation_id"],
+                "customer_id": updated["customer_id"],
+                "assigned_agent": updated["assigned_agent"],
+                "status": updated["status"],
+                "resolution_notes": updated["resolution_notes"],
+            },
+        )
     return {"handoff": updated}
