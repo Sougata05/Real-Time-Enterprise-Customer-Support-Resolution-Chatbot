@@ -8,7 +8,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -316,16 +315,21 @@ class FastAPIV1ContractTests(unittest.TestCase):
         static_resp = self.client.get("/static/app.js")
         self.assertEqual(static_resp.status_code, 200)
 
-        with patch.object(SETTINGS, "serve_web_ui", False):
-            headless_app = create_app(
-                db_path=str(self.tmp_dir / "headless.db"),
-                model_path=str(self.model_path),
-            )
-            with TestClient(headless_app) as headless_client:
-                ui_off = headless_client.get("/")
-                self.assertEqual(ui_off.status_code, 404)
-                self.assertEqual(ui_off.json()["error"]["code"], "NOT_FOUND")
-                self.assertEqual(headless_client.get("/api/v1/health").status_code, 200)
+        headless_app = create_app(
+            db_path=str(self.tmp_dir / "headless.db"),
+            model_path=str(self.model_path),
+            serve_web_ui=False,
+        )
+        self.assertFalse(headless_app.state.serve_web_ui)
+        with TestClient(headless_app) as headless_client:
+            ui_off = headless_client.get("/")
+            self.assertEqual(ui_off.status_code, 404)
+            self.assertEqual(ui_off.json()["error"]["code"], "NOT_FOUND")
+            static_off = headless_client.get("/static/app.js")
+            self.assertEqual(static_off.status_code, 404)
+            self.assertEqual(static_off.json()["error"]["code"], "NOT_FOUND")
+            self.assertEqual(headless_client.get("/api/v1/health").status_code, 200)
+            self.assertEqual(headless_client.get("/docs").status_code, 200)
 
         with self.client.stream("GET", "/api/v1/stream") as stream_resp:
             self.assertEqual(stream_resp.status_code, 200)
@@ -366,6 +370,76 @@ class FastAPIV1ContractTests(unittest.TestCase):
         self.assertIsNone(body["workflow_result"])
         self.assertEqual(body["confidence"]["breakdown"], {})
         self.assertIsNotNone(body["handoff"])
+
+    def test_collection_query_filters(self) -> None:
+        # 1. Handoff ?status= filter across pending -> claimed -> resolved
+        esc = self.client.post(
+            "/api/v1/chat",
+            json={
+                "customer_id": "CUST-301",
+                "message": "Someone made an unauthorized IMPS transfer of ₹2,50,000 from my account, I am calling my lawyer!",
+            },
+        )
+        self.assertEqual(esc.status_code, 200)
+        handoff_id = esc.json()["handoff"]["handoff_id"]
+
+        claim_resp = self.client.post(
+            f"/api/v1/handoffs/{handoff_id}/claim",
+            json={"agent_name": "Agent Filter"},
+        )
+        self.assertEqual(claim_resp.status_code, 200)
+
+        claimed_list = self.client.get("/api/v1/handoffs?status=claimed").json()
+        pending_list = self.client.get("/api/v1/handoffs?status=pending").json()
+        self.assertIn(handoff_id, [h["handoff_id"] for h in claimed_list["items"]])
+        self.assertNotIn(handoff_id, [h["handoff_id"] for h in pending_list["items"]])
+
+        resolve_resp = self.client.post(
+            f"/api/v1/handoffs/{handoff_id}/reply",
+            json={
+                "agent_name": "Agent Filter",
+                "reply_text": "Locked outbound transfers and logged RBI compliance case.",
+                "resolve_ticket": True,
+            },
+        )
+        self.assertEqual(resolve_resp.status_code, 200)
+
+        resolved_list = self.client.get("/api/v1/handoffs?status=resolved").json()
+        self.assertIn(handoff_id, [h["handoff_id"] for h in resolved_list["items"]])
+
+        # 2. Proactive alerts ?customer_id= filter
+        scan_resp = self.client.post("/api/v1/proactive/scan", json={})
+        self.assertEqual(scan_resp.status_code, 200)
+        cust_alerts = self.client.get("/api/v1/proactive/alerts?customer_id=CUST-102").json()
+        self.assertGreaterEqual(cust_alerts["total"], 1)
+        self.assertTrue(
+            all(alert["customer_id"] == "CUST-102" for alert in cust_alerts["items"])
+        )
+
+        # 3. KB docs ?industry= filter
+        telecom_docs = self.client.get("/api/v1/kb/docs?industry=telecom").json()
+        self.assertGreaterEqual(telecom_docs["total"], 1)
+        self.assertTrue(
+            all(doc["industry"] == "telecom" for doc in telecom_docs["items"])
+        )
+
+        # 4. Jobs ?status= filter
+        retrain_resp = self.client.post("/api/v1/model/retrain", json={})
+        self.assertEqual(retrain_resp.status_code, 202)
+        job_id = retrain_resp.json()["job_id"]
+        job_status = ""
+        for _ in range(40):
+            job_resp = self.client.get(f"/api/v1/jobs/{job_id}")
+            self.assertEqual(job_resp.status_code, 200)
+            job_status = job_resp.json()["status"]
+            if job_status in ("succeeded", "failed"):
+                break
+        self.assertEqual(job_status, "succeeded")
+
+        succeeded_jobs = self.client.get("/api/v1/jobs?status=succeeded").json()
+        queued_jobs = self.client.get("/api/v1/jobs?status=queued").json()
+        self.assertIn(job_id, [j["job_id"] for j in succeeded_jobs["items"]])
+        self.assertNotIn(job_id, [j["job_id"] for j in queued_jobs["items"]])
 
 
 if __name__ == "__main__":
