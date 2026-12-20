@@ -1,0 +1,31 @@
+# Version control & planning metadata
+.git/
+.github/
+.planning/
+.agents/
+.vscode/
+
+# Python virtualenvs & bytecode caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Environment secrets
+.env
+.env.*
+
+# Local runtime databases, logs, and training-only artifacts
+# (Keep artifacts/models/intent_pipeline.joblib for instant cold-start inference)
+artifacts/*.db
+artifacts/*.db-wal
+artifacts/*.db-shm
+artifacts/*.jsonl
+artifacts/models/neural_intent_head.pt
+
+# Offline training scripts, test suite, and docs
+training/
+tests/
+README.md
