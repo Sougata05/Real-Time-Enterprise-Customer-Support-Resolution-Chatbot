@@ -15,6 +15,9 @@
   - Slimmed `requirements.txt` + `requirements-train.txt` + pinned lockfiles
   - Multi-stage `Dockerfile`, `.dockerignore`, `docker-compose.yml` (API, Postgres, Redis)
   - `.github/workflows/ci.yml` running `unittest` and `node --check static/app.js`
+- **Plans:** 2 plans
+  - [ ] `06-01-PLAN.md` — Runtime vs training dependency split, pinned lockfiles, `.dockerignore`, multi-stage non-root `Dockerfile`, and `docker-compose.yml` (`DEPLOY-01`, `DEPLOY-02`)
+  - [ ] `06-02-PLAN.md` — GitHub Actions CI workflow (`.github/workflows/ci.yml`), `README.md` docs update, and `tests/test_packaging_ci.py` (`DEPLOY-03`)
 
 ### Phase 7: PostgreSQL Backend & Database Readiness
 **Goal:** Support `DATABASE_URL` (`postgresql://...`) alongside zero-config SQLite with full schema, transaction, and CRUD parity plus readiness probes.
