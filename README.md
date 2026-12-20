@@ -59,8 +59,26 @@ flowchart LR
 
 ## Quick Start
 
+### Dependencies (Runtime vs. Offline Training)
+
+ResolveAI separates slim API inference dependencies from offline model training dependencies so production deployments avoid PyTorch/CUDA wheel bloat:
+
 ```powershell
-# 1. Train models & export SFT dataset
+# Runtime API only (recommended pinned lockfile; excludes torch/pandas)
+pip install -r requirements.lock.txt
+# Or unpinned runtime ranges:
+pip install -r requirements.txt
+
+# Offline model training (adds torch and pandas for training/train_models.py)
+pip install -r requirements-train.lock.txt
+# Or unpinned training ranges:
+pip install -r requirements-train.txt
+```
+
+### Run Locally
+
+```powershell
+# 1. Train models & export SFT dataset (requires training dependencies)
 python training/train_models.py
 
 # 2. Run test suite
@@ -93,3 +111,31 @@ $env:GEMINI_API_KEY = "your-api-key"
 $env:FINE_TUNED_MODEL_ID = "gemini-2.5-flash"
 python app.py
 ```
+
+## Docker & Compose
+
+ResolveAI includes a multi-stage `Dockerfile` (`python:3.13-slim`) running as the non-root `resolveai` user with `/app/artifacts` and `/app/data` writable ownership, `HOST=0.0.0.0`, `PORT=5050`, and a stdlib `urllib.request` `HEALTHCHECK` probing `/api/v1/health`.
+
+### Single-Node SQLite Container
+
+```bash
+docker compose up --build
+```
+
+- Exposes the API and optional Web UI at `http://127.0.0.1:5050` (override `SERVE_WEB_UI=false` for headless API mode; `ENABLE_DEMO_ENDPOINTS` defaults to `false`).
+- Persists `/app/artifacts` (SQLite WAL database + retrained `intent_pipeline.joblib`) via the `resolveai_artifacts` named volume.
+
+### Scale Profile (PostgreSQL + Redis)
+
+```bash
+docker compose --profile scale up --build
+```
+
+- Starts `api` alongside `postgres:17-alpine` (port `5432`, `postgres_data` volume) and `redis:7-alpine` (port `6379`, `redis_data` volume).
+
+## Continuous Integration
+
+GitHub Actions (`.github/workflows/ci.yml`) runs automatically on every `push` and `pull_request` targeting `main`:
+
+- **`test-and-lint`:** Sets up Python `3.13` (pip cache keyed on `requirements.lock.txt`) and Node.js `20`, installs `pip install -r requirements.lock.txt`, runs `python -m unittest discover -s tests -v`, and checks frontend syntax via `node --check static/app.js`.
+- **`docker-validate`:** Runs after `test-and-lint`, validates both default and `--profile scale` configurations with `docker compose config -q`, builds the multi-stage `Dockerfile` via Docker Buildx (`push: false` with GitHub Actions layer cache `type=gha`), and smoke-checks non-root container startup and `/api/v1/health`.

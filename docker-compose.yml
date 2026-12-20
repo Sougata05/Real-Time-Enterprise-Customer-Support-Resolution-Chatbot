@@ -1,0 +1,70 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "5050:5050"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "5050"
+      SERVE_WEB_UI: "${SERVE_WEB_UI:-true}"
+      ENABLE_DEMO_ENDPOINTS: "${ENABLE_DEMO_ENDPOINTS:-false}"
+      SUPPORT_DB_PATH: "/app/artifacts/support_chatbot.db"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+      API_KEY_PEPPER: "${API_KEY_PEPPER:-}"
+      BOOTSTRAP_ADMIN_API_KEY: "${BOOTSTRAP_ADMIN_API_KEY:-}"
+      BOOTSTRAP_AGENT_API_KEY: "${BOOTSTRAP_AGENT_API_KEY:-}"
+      BOOTSTRAP_CUSTOMER_API_KEY: "${BOOTSTRAP_CUSTOMER_API_KEY:-}"
+      USE_EXTERNAL_LLM: "${USE_EXTERNAL_LLM:-false}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      FINE_TUNED_MODEL_ID: "${FINE_TUNED_MODEL_ID:-gemini-2.5-flash}"
+      DATABASE_URL: "${DATABASE_URL:-}"
+      REDIS_URL: "${REDIS_URL:-}"
+    volumes:
+      - resolveai_artifacts:/app/artifacts
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5050/api/v1/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    profiles: ["scale"]
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-resolveai}"
+      POSTGRES_USER: "${POSTGRES_USER:-resolveai}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-resolveai_dev}"
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-resolveai} -d ${POSTGRES_DB:-resolveai}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    profiles: ["scale"]
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  resolveai_artifacts: {}
+  postgres_data: {}
+  redis_data: {}
