@@ -1,19 +1,17 @@
 # Project State
 
-**Last Updated:** 2026-12-19
+**Last Updated:** 2026-12-20
 **Current Milestone:** v1.1 — Production Scaling, Containerization & Observability
-**Current Phase:** Phase 6 — Dependency Pinning, Containerization & CI Pipeline (Ready to Plan)
-**Status:** Milestone v1.1 initialized (`REQUIREMENTS.md` & `ROADMAP.md` created for Phases 6–9)
+**Current Phase:** Phase 6 — Dependency Pinning, Containerization & CI Pipeline (Planned & Verified)
+**Status:** Phase 6 planned (`06-01-PLAN.md`, `06-02-PLAN.md` verified `PASS` against `DEPLOY-01`..`DEPLOY-03`)
 
 ## Active Context
 
 - **Previous Milestone (`v1.0`):** Archived (`.planning/milestones/v1.0-ROADMAP.md`, `.planning/milestones/v1.0-REQUIREMENTS.md`, `57/57` tests passing).
-- **New Milestone (`v1.1`):** Scoped across 4 phases (Phases 6–9) covering `DEPLOY-*`, `DB-*`, `SCALE-*`, `OBS-*`, and `PROV-01`:
-  - **Phase 6:** Dependency Pinning, Containerization & CI Pipeline (`DEPLOY-01`..`DEPLOY-03`)
-  - **Phase 7:** PostgreSQL Backend & Database Readiness (`DB-01`..`DB-03`)
-  - **Phase 8:** Multi-Worker Scaling via Redis (`SCALE-01`..`SCALE-03`)
-  - **Phase 9:** Observability, Audit Logging & Provider Boundaries (`OBS-01`..`OBS-03`, `PROV-01`)
+- **Phase 6 (`06-containerization-ci`):** Research completed (`.planning/phases/06-containerization-ci/06-RESEARCH.md`) and 2-wave plans verified (`PASS`, 0 blockers, 0 warnings):
+  - `06-01-PLAN.md` (Wave 1): Split runtime `requirements.txt` (10 packages, no `torch`/`pandas`/`requests`/`Flask`) vs `requirements-train.txt`, generate pinned `requirements.lock.txt` (43 packages) & `requirements-train.lock.txt` (54 total), create `.dockerignore`, multi-stage `Dockerfile` (non-root `resolveai` user with `/app/artifacts` & `/app/data` ownership, `HOST=0.0.0.0`, stdlib `HEALTHCHECK`), and `docker-compose.yml` (`api` + `scale` profile `postgres` & `redis`).
+  - `06-02-PLAN.md` (Wave 2): Create `.github/workflows/ci.yml` (`unittest`, `node --check static/app.js`, `docker compose config`, Buildx `docker build` + non-root smoke test), update `README.md`, and add `tests/test_packaging_ci.py` covering `DEPLOY-01`..`DEPLOY-03`.
 
 ## Next Action
 
-Run `/gsd-plan-phase 6` (or `/gsd-discuss-phase 6`) to design and execute **Phase 6: Dependency Pinning, Containerization & CI Pipeline**.
+Run `/gsd-execute-phase 6` to execute Waves 1–2 of Phase 6.
